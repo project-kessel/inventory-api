@@ -1,4 +1,4 @@
-FROM quay.io/strimzi/kafka:0.45.2-kafka-3.9.0
+FROM quay.io/strimzi/kafka:0.45.2-kafka-3.9.0@sha256:50d6b41639435813d6e5458d100c619c91d8345f7868f7cd86330d2a0817922b
 USER root:root
 
 # Notes on ENV settings and variables

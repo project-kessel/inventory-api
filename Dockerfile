@@ -1,6 +1,6 @@
 # Build stage — the Go toolchain embeds the validated FIPS module
 # in all binaries automatically.
-FROM registry.access.redhat.com/hi/go:1.26.10-fips AS builder
+FROM registry.access.redhat.com/hi/go:1.26.10-fips@sha256:c45403cfaf9d5bd1f7e669e47ca1889842e0e11c18b731dc357aa09f63cbe920 AS builder
 
 ARG TARGETARCH
 
@@ -19,7 +19,7 @@ ARG VERSION
 RUN VERSION=${VERSION} make build
 
 # Runtime stage — set GODEBUG so the binary runs in FIPS mode.
-FROM registry.access.redhat.com/hi/core-runtime:2.43-openssl-fips
+FROM registry.access.redhat.com/hi/core-runtime:2.43-openssl-fips@sha256:2f40d8046774ce75fb7d9bdba481424edc9962bb2e894509169b6fdc5724e44f
 WORKDIR /
 COPY --from=builder /workspace/bin/inventory-api /usr/local/bin/
 

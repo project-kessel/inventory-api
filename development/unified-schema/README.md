@@ -18,7 +18,7 @@ The normal `make kessel-up` flow continues to use the legacy JSON schema cache. 
 - `resources/*.yaml` contains unified test artifacts for host, workspace, service, billing_account, k8s_cluster, k8s_policy, and notifications_integration.
 - `docker-compose.override.yaml` mounts the temporary config and resource path.
 - `kessel-inventory-ephem-unified.yaml` is a development-only ephemeral template that accepts a parameterized unified-schema tarball.
-- `features-service-schema-tester.sh` is an automated end-to-end test for the Features service model driven through `ReportResource` and the relationship delta endpoints, usable against both the JSON and unified schema stacks (see below).
+- `features-service-schema-tester.sh` is an automated end-to-end test for the Features service model driven through the deprecated `ReportResource` and relationship delta endpoints, usable against both the JSON and unified schema stacks (see below).
 - `features-service-tuple-api-tester.sh` covers the same access model through the tuple API (`CreateTuples`/`DeleteTuples`) instead, exercising the schema without creating inventory resources (see below).
 
 These artifacts are local test fixtures. They are not part of the production schema set and should not be copied into `data/schema/resources`.

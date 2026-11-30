@@ -43,8 +43,23 @@ func verifyPostgresDebugCleanup(server *postgresServer) error {
 			return fmt.Errorf("maintenance pool must be closed after cleanup: %v", err)
 		}
 	}
+	if os.Getenv("TEST_POSTGRES_DEBUG_MODE") == "retain-drop-failure" {
+		if server == nil || len(server.pendingDatabases) != 2 {
+			return fmt.Errorf("failed DROPs must remain pending for retry")
+		}
+	}
 	if err := TerminateSharedPostgres(); err != nil {
 		return fmt.Errorf("shared cleanup must remain idempotent: %w", err)
+	}
+	if os.Getenv("TEST_POSTGRES_DEBUG_MODE") == "retain-drop-failure" {
+		if postgresShared != nil || len(server.pendingDatabases) != 0 {
+			return fmt.Errorf("successful retry must clear pending DROPs and shared cleanup state")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.admin.PingContext(ctx); err == nil || !strings.Contains(err.Error(), "database is closed") {
+			return fmt.Errorf("retried maintenance pool must be closed: %v", err)
+		}
 	}
 	if os.Getenv("TEST_POSTGRES_DEBUG_CHILD") == "1" {
 		fmt.Println("postgres-debug: maintenance pool closed and cleanup idempotent")
@@ -63,7 +78,7 @@ func TestPostgresDebugLifecycle(t *testing.T) {
 		return
 	}
 	require.NoError(t, containerdebug.Configure())
-	for _, mode := range []string{"retain", "setup-failure", "drop-failure", "keep-passing", "no-debug"} {
+	for _, mode := range []string{"retain", "setup-failure", "drop-failure", "retain-drop-failure", "keep-passing", "no-debug"} {
 		t.Run(mode, func(t *testing.T) {
 			directory := filepath.Join(t.TempDir(), "literal[")
 			require.NoError(t, os.Mkdir(directory, 0700))
@@ -87,12 +102,12 @@ func TestPostgresDebugLifecycle(t *testing.T) {
 			// Recover the ID even if an assertion or subprocess setup fails, so a
 			// retained container is always removed by the parent, not by Ryuk.
 			t.Cleanup(func() {
-				cleanupPostgresDebugChild(t, directory, mode == "retain" || mode == "setup-failure")
+				cleanupPostgresDebugChild(t, directory, mode == "retain" || mode == "retain-drop-failure" || mode == "setup-failure")
 			})
 			output, err := command.CombinedOutput()
 			require.NoError(t, ctx.Err(), "subprocess timed out")
 			require.Contains(t, string(output), "postgres-debug: maintenance pool closed and cleanup idempotent")
-			if mode == "retain" || mode == "setup-failure" || mode == "drop-failure" {
+			if mode == "retain" || mode == "retain-drop-failure" || mode == "setup-failure" || mode == "drop-failure" {
 				var exitError *exec.ExitError
 				require.ErrorAs(t, err, &exitError, "%s", output)
 				require.Equal(t, 1, exitError.ExitCode(), "%s", output)
@@ -128,7 +143,7 @@ func TestPostgresDebugLifecycle(t *testing.T) {
 			failedFixtures := 0
 			passingFixtures := 0
 			var maintenance *sql.DB
-			if mode == "retain" {
+			if mode == "retain" || mode == "retain-drop-failure" {
 				dsn := fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=disable", container.Username, container.Password, container.Endpoint, postgresMaintenanceDB)
 				maintenance, err = sql.Open("pgx", dsn)
 				require.NoError(t, err)
@@ -148,7 +163,7 @@ func TestPostgresDebugLifecycle(t *testing.T) {
 					passingFixtures++
 					require.Contains(t, string(output), "drop test database "+record.Database+": sql: database is closed")
 				}
-				if mode != "retain" {
+				if mode != "retain" && mode != "retain-drop-failure" {
 					continue
 				}
 				if strings.Contains(record.Test, "/passing") {
@@ -169,7 +184,7 @@ func TestPostgresDebugLifecycle(t *testing.T) {
 				require.NoError(t, db.QueryRowContext(ctx, "SELECT value FROM retained_row").Scan(&value))
 				require.Equal(t, "survives process exit", value)
 			}
-			require.Equal(t, mode == "retain" || mode == "setup-failure", retained)
+			require.Equal(t, mode == "retain" || mode == "retain-drop-failure" || mode == "setup-failure", retained)
 			if mode == "drop-failure" {
 				require.Equal(t, 2, passingFixtures, "all database cleanup errors must be reported")
 				require.Contains(t, string(output), "--- PASS: TestPostgresDebugLifecycle", "only shared cleanup should fail")
@@ -178,6 +193,11 @@ func TestPostgresDebugLifecycle(t *testing.T) {
 				_, err := os.Stat(filepath.Join(directory, "container-id"))
 				require.True(t, os.IsNotExist(err), "cleanup must recover the ID exclusively from the registry")
 				require.Contains(t, string(output), "intentional setup failure before writing container ID")
+			}
+			if mode == "retain-drop-failure" {
+				require.Equal(t, 1, failedFixtures)
+				require.Equal(t, 2, passingFixtures)
+				require.Contains(t, string(output), "sql: database is closed", "first cleanup must report DROP failures")
 			}
 			if mode == "retain" {
 				require.Equal(t, 3, failedFixtures, "test, late cleanup, and initialization failures must retain data")
@@ -376,7 +396,7 @@ func runPostgresDebugChild(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, postgresShared.admin.Close()) })
 		return
 	}
-	if mode != "retain" {
+	if mode != "retain" && mode != "retain-drop-failure" {
 		return
 	}
 	t.Run("failed", func(t *testing.T) {
@@ -384,6 +404,13 @@ func runPostgresDebugChild(t *testing.T) {
 		require.NoError(t, db.Exec("CREATE TABLE retained_row (value text); INSERT INTO retained_row VALUES ('survives process exit')").Error)
 		t.Fatal("intentional failure to verify retention")
 	})
+	if mode == "retain-drop-failure" {
+		t.Run("passing-after-failure", passing)
+		// A real closed pool makes all initial DROP attempts fail. Cleanup must
+		// reopen it on retry without losing the passing fixtures or failed data.
+		t.Cleanup(func() { require.NoError(t, postgresShared.admin.Close()) })
+		return
+	}
 	t.Run("late-cleanup-failure", func(t *testing.T) {
 		// Registered before the fixture, so this runs after its cleanup (LIFO).
 		t.Cleanup(func() { t.Error("intentional late cleanup failure") })

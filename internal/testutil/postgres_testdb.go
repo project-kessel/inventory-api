@@ -161,7 +161,8 @@ func PostgresTestDSN(t *testing.T, migrate func(*gorm.DB) error) string {
 // even when Ryuk is disabled, which scripts/testcontainers-run.sh does for
 // Podman. Report any returned error and fail the test binary, even if m.Run
 // succeeded. Debug keep-on-failure mode closes the maintenance pool but retains
-// the container and failed databases for inspection. Call only after all tests
+// the container and failed databases for inspection. Failed DROPs remain pending;
+// a subsequent call reopens the maintenance pool to retry them. Call only after all tests
 // and their database cleanup have finished.
 func TerminateSharedPostgres() error {
 	postgresOnce.Do(func() {}) // never start the server just to stop it
@@ -173,16 +174,31 @@ func TerminateSharedPostgres() error {
 	postgresShared.pendingMu.Lock()
 	pending := postgresShared.pendingDatabases
 	postgresShared.pendingDatabases = nil
-	postgresShared.pendingMu.Unlock()
+	var maintenanceErr error
+	if len(pending) > 0 && postgresShared.maintenance == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		maintenanceErr = postgresShared.openMaintenance(ctx)
+		cancel()
+		if maintenanceErr != nil {
+			cleanupErrors = append(cleanupErrors, maintenanceErr)
+		}
+	}
 	// Test failure status is final only after m.Run, not during LIFO cleanup.
 	// Drain before closing the maintenance pool, even if another test failed.
+	// Only failed DROPs stay pending; failed tests' databases are never retried.
 	for _, database := range pending {
 		if !containerdebug.PreserveTest(database.test) {
+			if maintenanceErr != nil {
+				postgresShared.pendingDatabases = append(postgresShared.pendingDatabases, database)
+				continue
+			}
 			if err := dropPostgresDatabase(postgresShared, database.name); err != nil {
 				cleanupErrors = append(cleanupErrors, err)
+				postgresShared.pendingDatabases = append(postgresShared.pendingDatabases, database)
 			}
 		}
 	}
+	postgresShared.pendingMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -190,6 +206,7 @@ func TerminateSharedPostgres() error {
 		if err := postgresShared.admin.Close(); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("close postgres maintenance connection: %w", err))
 		}
+		postgresShared.maintenance = nil
 		if err := containerdebug.Retained(postgresShared.container.GetContainerID()); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("report retained postgres container: %w", err))
 		}
@@ -199,6 +216,7 @@ func TerminateSharedPostgres() error {
 		} else {
 			// A failed deferred DROP must not leave a successfully removed
 			// container eligible for retention on a subsequent cleanup call.
+			postgresShared.pendingDatabases = nil
 			postgresShared = nil
 		}
 	}
@@ -216,6 +234,7 @@ func (s *postgresServer) terminate(ctx context.Context) error {
 	if err := s.admin.Close(); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("close postgres maintenance connection: %w", err))
 	}
+	s.maintenance = nil
 	if err := s.container.Terminate(ctx); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("terminate postgres test container %s: %w", s.container.GetContainerID(), err))
 	}
@@ -312,17 +331,36 @@ func startPostgresServer() (server *postgresServer, err error) {
 			host, port.Port(), postgresTestUser, password),
 	}
 
+	if err := srv.openMaintenance(ctx); err != nil {
+		return nil, err
+	}
+	if err := containerdebug.RegisterContainer(containerdebug.Container{
+		Kind: "postgres", ID: ctr.GetContainerID(), Endpoint: net.JoinHostPort(host, port.Port()),
+		Username: postgresTestUser, Password: password,
+	}); err != nil {
+		_ = srv.admin.Close()
+		return nil, fmt.Errorf("register postgres container: %w", err)
+	}
+
+	fmt.Printf("testutil: started PostgreSQL %s in %s (host=%s port=%s)\n",
+		image, time.Since(started).Round(time.Millisecond), host, port.Port())
+	return srv, nil
+}
+
+// openMaintenance opens a new pool at startup or when retrying deferred DROPs
+// after cleanup closed the previous pool on a retained container.
+func (s *postgresServer) openMaintenance(ctx context.Context) error {
 	// The maintenance pool runs CREATE/DROP DATABASE outside transactions.
 	// GORM wraps this same pool below solely for identifier-aware statements.
-	admin, err := sql.Open("pgx", srv.dsn(postgresMaintenanceDB))
+	admin, err := sql.Open("pgx", s.dsn(postgresMaintenanceDB))
 	if err != nil {
-		return nil, fmt.Errorf("open maintenance connection: %w", err)
+		return fmt.Errorf("open maintenance connection: %w", err)
 	}
 	pingCtx, pingCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer pingCancel()
 	if err := admin.PingContext(pingCtx); err != nil {
 		_ = admin.Close()
-		return nil, fmt.Errorf("ping postgres container: %w", err)
+		return fmt.Errorf("ping postgres container: %w", err)
 	}
 	maintenance, err := gorm.Open(postgres.New(postgres.Config{Conn: admin}), &gorm.Config{
 		SkipDefaultTransaction: true,
@@ -330,21 +368,11 @@ func startPostgresServer() (server *postgresServer, err error) {
 	})
 	if err != nil {
 		_ = admin.Close()
-		return nil, fmt.Errorf("initialize postgres maintenance statements: %w", err)
+		return fmt.Errorf("initialize postgres maintenance statements: %w", err)
 	}
-	if err := containerdebug.RegisterContainer(containerdebug.Container{
-		Kind: "postgres", ID: ctr.GetContainerID(), Endpoint: net.JoinHostPort(host, port.Port()),
-		Username: postgresTestUser, Password: password,
-	}); err != nil {
-		_ = admin.Close()
-		return nil, fmt.Errorf("register postgres container: %w", err)
-	}
-	srv.admin = admin
-	srv.maintenance = maintenance
-
-	fmt.Printf("testutil: started PostgreSQL %s in %s (host=%s port=%s)\n",
-		image, time.Since(started).Round(time.Millisecond), host, port.Port())
-	return srv, nil
+	s.admin = admin
+	s.maintenance = maintenance
+	return nil
 }
 
 // dsn renders the DSN for a database on the shared server. name must be a

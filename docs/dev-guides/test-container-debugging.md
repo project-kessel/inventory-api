@@ -2,7 +2,7 @@
 
 The PostgreSQL helper (`internal/testutil`), shared SpiceDB relations helper
 (`internal/testutil/relations`), and legacy data-layer SpiceDB helper
-(`internal/data/spicedb_container.go`) support the same opt-in diagnostics.
+(`internal/data/spicedb_container_test.go`) support the same opt-in diagnostics.
 PostgreSQL normally shares one container per test binary, with migrated templates
 and a private database per test. Both SpiceDB helpers use `serve-testing`: each
 repository fixture has a private in-memory datastore selected by its bearer token.

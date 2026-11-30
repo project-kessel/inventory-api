@@ -8,6 +8,7 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
+	"github.com/project-kessel/inventory-api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -16,36 +17,42 @@ import (
 
 func TestCleanupFailedSpiceDBStartBoundedContext(t *testing.T) {
 	requireSpiceDBIntegration(t)
-	for _, cleanupFails := range []bool{false, true} {
-		name := "success"
-		if cleanupFails {
-			name = "cleanup-error"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, scenario := range []string{"success", "termination-hook-error", "stop-hook-error", "stop-timeout", "already-removed"} {
+		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			runtime, err := testcontainers.NewDockerClientWithOpts(ctx)
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, runtime.Close()) })
-			cleanupErr := errors.New("intentional termination hook failure")
+			cleanupErr := errors.New("intentional lifecycle hook failure")
 			var stopBounded, removalBounded bool
 			bounded := func(ctx context.Context) bool {
 				deadline, ok := ctx.Deadline()
 				return ok && ctx.Err() == nil && time.Until(deadline) <= 30*time.Second
 			}
-			// Real lifecycle hooks observe both phases; a hook error exercises
-			// reporting without replacing the runtime or its removal operation.
-			partial, startErr := testcontainers.Run(ctx, SpicedbImage+":"+SpicedbVersion,
+			// Real lifecycle hooks inject failures without replacing the runtime.
+			// Stop failures prevent Terminate from reaching container removal.
+			partial, startErr := testcontainers.Run(ctx, testutil.SpicedbImage+":"+testutil.SpicedbVersion,
 				testcontainers.WithCmd("serve-testing", "--skip-release-check=true"),
 				testcontainers.WithWaitStrategy(wait.ForLog("inventory-test-readiness-marker-never-emitted").WithStartupTimeout(100*time.Millisecond)),
 				testcontainers.WithLifecycleHooks(testcontainers.ContainerLifecycleHooks{
-					PreStops: []testcontainers.ContainerHook{func(ctx context.Context, _ testcontainers.Container) error {
+					PreStops: []testcontainers.ContainerHook{func(ctx context.Context, ctr testcontainers.Container) error {
 						stopBounded = bounded(ctx)
+						switch scenario {
+						case "stop-hook-error":
+							return cleanupErr
+						case "stop-timeout":
+							<-ctx.Done()
+							return ctx.Err()
+						case "already-removed":
+							_, err := runtime.ContainerRemove(ctx, ctr.GetContainerID(), client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+							return errors.Join(cleanupErr, err)
+						}
 						return nil
 					}},
 					PreTerminates: []testcontainers.ContainerHook{func(ctx context.Context, _ testcontainers.Container) error {
 						removalBounded = bounded(ctx)
-						if cleanupFails {
+						if scenario == "termination-hook-error" {
 							return cleanupErr
 						}
 						return nil
@@ -73,12 +80,18 @@ func TestCleanupFailedSpiceDBStartBoundedContext(t *testing.T) {
 			err = cleanupFailedSpiceDBStart(partial, startErr)
 			assert.ErrorIs(t, err, startErr)
 			assert.True(t, stopBounded, "stop must use a fresh bounded context")
-			assert.True(t, removalBounded, "removal must use a fresh bounded context")
-			if cleanupFails {
-				assert.ErrorIs(t, err, cleanupErr)
-				assert.ErrorContains(t, err, id)
-				assert.ErrorContains(t, err, "remove manually")
+			if scenario == "success" || scenario == "termination-hook-error" {
+				assert.True(t, removalBounded, "normal removal must use a fresh bounded context")
 			}
+			if scenario != "success" {
+				if scenario == "stop-timeout" {
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					assert.ErrorIs(t, err, cleanupErr)
+				}
+				assert.ErrorContains(t, err, id)
+			}
+			assert.NotContains(t, err.Error(), "remove manually", "successful removal must not request manual cleanup")
 			inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer inspectCancel()
 			_, inspectErr := runtime.ContainerInspect(inspectCtx, id, client.ContainerInspectOptions{})

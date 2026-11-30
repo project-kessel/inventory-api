@@ -109,7 +109,7 @@ func TestCleanupFailedSpiceDBStartAfterReadinessTimeout(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	partial, startErr := testcontainers.Run(ctx, SpicedbImage+":"+SpicedbVersion,
+	partial, startErr := testcontainers.Run(ctx, testutil.SpicedbImage+":"+testutil.SpicedbVersion,
 		testcontainers.WithCmd("serve-testing", "--skip-release-check=true"),
 		testcontainers.WithWaitStrategy(wait.ForLog("inventory-test-readiness-marker-never-emitted").WithStartupTimeout(100*time.Millisecond)),
 	)

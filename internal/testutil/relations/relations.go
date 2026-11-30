@@ -109,7 +109,7 @@ func sharedEndpoint() (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	container, err := testcontainers.Run(ctx, data.SpicedbImage+":"+data.SpicedbVersion,
+	container, err := testcontainers.Run(ctx, testutil.SpicedbImage+":"+testutil.SpicedbVersion,
 		testcontainers.WithCmd("serve-testing", "--skip-release-check=true"),
 		testcontainers.WithExposedPorts("50051/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForListeningPort("50051/tcp").WithStartupTimeout(2*time.Minute)),

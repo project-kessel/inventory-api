@@ -21,7 +21,8 @@ const (
 // consumerLatencyBuckets are the histogram bucket boundaries, in seconds, for the
 // consumer latency histograms. They span a fast indexed lookup (5ms) up to the
 // multi-second representation queries seen during the consumer-lag incident.
-var consumerLatencyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+// The buckets below 5ms are finer because most stage fetches finish in 1-3ms.
+var consumerLatencyBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 // LabelSet adds desired attributes to each metric recorded from stats messages to ensure consistent labeling.
 func (s *StatsData) LabelSet(key string) metric.MeasurementOption {

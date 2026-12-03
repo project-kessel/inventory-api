@@ -38,13 +38,42 @@ Tips:
 - Your migration's name should be used in the file name and in the function name and should adequately represent the actions your migration is taking. If your migration is doing too much to fit in a name, you should consider creating multiple migrations.
 - Use inline structs (or explicit SQL) inside each migration to represent the schema at that point in time.
 
+### Idempotent migrations
+
+Gormigrate runs each migration without a wrapping transaction (`UseTransaction: false` in the engine, required for `CONCURRENTLY` DDL), and no migration opens its own. Each statement commits on its own, so a multi-statement migration that fails partway leaves earlier statements applied.
+
+Gormigrate also treats a migration as successful as soon as its SQL returns success, and it never calls `Rollback` for a migration it has recorded. Not every operation fails atomically with the statement that ran it: work can continue after the statement returns, and a failure that surfaces afterwards leaves the migration recorded as applied while the change never completed. The deadlock during concurrent index creation in production is the motivating example: the migration was recorded as successful even though the index was never validly created, and `Rollback` was never called.
+
+Because gormigrate will not clean up after these failures, write every migration so it recovers from its own partial state:
+
+- `Migrate` should clean up remnants of a previous failed attempt before creating. For an index, drop it first, then create it:
+
+  ```go
+  Migrate: func(tx *gorm.DB) error {
+      if tx.Name() == "postgres" {
+          if err := tx.Exec(`DROP INDEX CONCURRENTLY IF EXISTS my_idx`).Error; err != nil {
+              return err
+          }
+          return tx.Exec(`CREATE INDEX CONCURRENTLY my_idx ON my_table (my_column)`).Error
+      }
+      return tx.Exec(`CREATE INDEX IF NOT EXISTS my_idx ON my_table (my_column)`).Error
+  },
+  ```
+
+  Do not rely on `CREATE INDEX CONCURRENTLY IF NOT EXISTS` for this. An index left invalid by a failed build still exists, so `IF NOT EXISTS` skips it and the invalid index stays in place.
+- `Rollback` must cleanly reverse the change and be safe to run more than once (`DROP INDEX IF EXISTS`).
+
+See `internal/data/migrations/schema/20261005120000_reporter_representations_history_idx.go` for a complete example.
+
+Idempotency is also what makes it possible to recover a recorded-but-failed migration by re-running it, so treat it as a requirement rather than a nicety.
+
 ### Deployment and rollback compatibility
 
 Every migration must remain backward compatible with previously released application versions. Deploy schema changes before the application behavior that depends on them, and use an expand-and-contract sequence when a change cannot be made compatibly in one step. Any exception requires explicit human approval and a documented rollout and recovery plan.
 
 - Keep the migration and its dependent application behavior in separate commits so either application change can be cherry-picked or reverted independently.
 - Expand first by adding compatible tables, columns, or indexes. Switch application reads and writes in a later change. Treat any incompatible contract step as an exception requiring explicit human approval.
-- Treat applied migrations as immutable. Do not edit, delete, reorder, or roll back an applied migration during incident recovery. Correct it with a new forward migration.
+- Treat applied migrations as immutable. Do not edit, delete, reorder, or roll back an applied migration during incident recovery. Correct it with a new forward migration. A migration that was recorded but not fully applied is the one potential exception; recovery procedures are documented in the internal "Inventory API Database Change Process" in InScope.
 - Application rollback must remain possible after a backward-compatible migration. Migration execution and bookkeeping must not make an otherwise compatible older application undeployable.
 
 ### Data Backfills
@@ -69,6 +98,21 @@ In most cases, it shouldn't be necessary to create an explicit test for a migrat
 - Run the remaining migrations by calling `data.Migrate(db, logger)` to apply all subsequent migrations up to the latest.
 
 This pattern lets you test that your migration behaves correctly when applied on top of existing data.
+
+### Performance testing complex changes
+
+CI migration tests run against a fresh, empty database. They validate that migrations apply correctly, not how they behave against production-scale data.
+
+For complex schema changes, index builds on large tables, or any change that may take a long time when large datasets are involved, validate in the performance environment before promotion:
+
+1. Create an appropriate Jira card describing the change and what needs to be validated.
+2. Reach out in the perf team in Slack for assistance getting started.
+3. Validate that the migration:
+   - Completes within deployment timeouts
+   - Does not cause lock contention or deadlocks under load
+   - Leaves the service able to start and serve traffic afterwards
+
+For more details on performance testing, review the **Inventory API Database Change Process** guide available in our InScope docs.
 
 ## Auditing applied migrations
 

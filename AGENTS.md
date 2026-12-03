@@ -17,6 +17,7 @@ Guidelines are organized by architectural layer and scoped to the directories th
 | Application Services | [internal/biz/usecase/GUIDELINES.md](internal/biz/usecase/GUIDELINES.md) | Usecases, authorization, transactions |
 | Domain | [internal/biz/model/GUIDELINES.md](internal/biz/model/GUIDELINES.md) | Value objects, errors, domain rules |
 | Infrastructure (Data) | [internal/data/GUIDELINES.md](internal/data/GUIDELINES.md) | GORM, migrations, repositories, outbox |
+| Infrastructure (Data) | [docs/dev-guides/migrations.md](docs/dev-guides/migrations.md) | Database migrations: authoring, idempotency, testing |
 | Infrastructure (Auth) | [internal/authn/GUIDELINES.md](internal/authn/GUIDELINES.md) | Authentication providers, OIDC, tokens |
 | Infrastructure (Consumer) | [internal/consumer/GUIDELINES.md](internal/consumer/GUIDELINES.md) | Kafka consumer, CDC, retry |
 | Infrastructure (Storage) | [internal/storage/GUIDELINES.md](internal/storage/GUIDELINES.md) | Database drivers, connection config |
@@ -100,6 +101,6 @@ When changing CLI flags, config keys, default values, authentication/authorizati
 ### Common Operations
 - **Adding new resource types**: Update protobuf definitions, regenerate code, add schema validation
 - **Modifying APIs**: Use buf.build for breaking change detection, update both gRPC and HTTP
-- **Database changes**: Create migrations with advisory locks, update GORM models with validation
+- **Database changes**: Follow the [Database Migrations Guide](docs/dev-guides/migrations.md) before writing a migration. Migrations must be idempotent (`Migrate` cleans up partial state from a failed attempt, `Rollback` is safe to run more than once). Create migrations with advisory locks, update GORM models with validation
 - **Adding integrations**: Follow ClowdApp patterns for configuration, implement health checks
 - **Performance optimization**: Profile with pprof, use streaming for large datasets, monitor metrics

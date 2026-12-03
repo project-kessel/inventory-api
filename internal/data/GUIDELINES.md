@@ -73,7 +73,7 @@ err = tm.HandleSerializableTransaction("operation_name", db, func(tx *gorm.DB) e
 - Metrics collection for failures and exhaustions
 - Isolation level: `sql.LevelSerializable`
 
-**See also:** [Serializable Isolation Level Guide](../dev-guides/serializable-isolation-level.md) for best practices and configuration details.
+**See also:** [Serializable Isolation Level Guide](../../docs/dev-guides/serializable-isolation-level.md) for best practices and configuration details.
 
 **Rules:**
 - Always use `HandleSerializableTransaction` for resource CRUD operations
@@ -161,8 +161,14 @@ func WithAdvisoryLock(ctx context.Context, db *gorm.DB, fn func(*gorm.DB) error)
 ### Migration ID Pattern
 Use timestamp-based IDs: `20251210120000_initial_schema.go`
 
+### Migration Idempotency
+- `Migrate` must clean up partial state from a previous failed attempt before creating, e.g. `DROP INDEX CONCURRENTLY IF EXISTS` followed by `CREATE INDEX CONCURRENTLY`. `CREATE INDEX CONCURRENTLY IF NOT EXISTS` is not sufficient: an index left invalid by a failed build still exists and will be skipped.
+- `Rollback` must cleanly reverse the change and be safe to run more than once.
+
+**See:** [Database Migrations Guide](../../docs/dev-guides/migrations.md) for the full idempotency guidance.
+
 ### Migration Management
-**See:** [Database Migrations Guide](../dev-guides/migrations.md) for migration creation, execution, and best practices including:
+**See:** [Database Migrations Guide](../../docs/dev-guides/migrations.md) for migration creation, execution, and best practices including:
 - Creating new migrations with proper naming and timestamps
 - Using advisory locks for safe concurrent migration execution
 - Rollback procedures and migration validation

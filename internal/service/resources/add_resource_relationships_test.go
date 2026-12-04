@@ -21,14 +21,14 @@ import (
 )
 
 // newAddRelationshipsTestServer builds a TestServerConfig whose resources and
-// add-relationships use cases share the same fake repository and schema
+// add-relationships use cases share the same database-backed repository and schema
 // repository, so resources reported through ReportResource are visible to
 // AddResourceRelationships. The host common schema requires workspace_id so
 // that auto-create validation behavior is observable through the endpoint.
 func newAddRelationshipsTestServer(t *testing.T) (TestServerConfig, model.ResourceRepository) {
 	t.Helper()
 
-	repo := data.NewFakeResourceRepository()
+	repo, _ := newTestRepo(t)
 	schemaRepo := data.NewInMemorySchemaRepository()
 
 	hostType, err := model.NewResourceType("host")
@@ -131,8 +131,6 @@ func strPtr(s string) *string {
 // that named relationship values are merged additively into an existing
 // resource over both gRPC and HTTP.
 func TestInventoryService_AddResourceRelationships_MergesIntoExisting(t *testing.T) {
-	cfg, repo := newAddRelationshipsTestServer(t)
-
 	// Seed a host with a reporter relationship and a common workspace_id.
 	seed := &pb.ReportResourceRequest{
 		Type:               "host",
@@ -163,6 +161,7 @@ func TestInventoryService_AddResourceRelationships_MergesIntoExisting(t *testing
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, repo := newAddRelationshipsTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -189,8 +188,6 @@ func TestInventoryService_AddResourceRelationships_MergesIntoExisting(t *testing
 // that a request naming a resource that does not yet exist creates it with the
 // provided relationship fields as its initial representation.
 func TestInventoryService_AddResourceRelationships_AutoCreatesResource(t *testing.T) {
-	cfg, repo := newAddRelationshipsTestServer(t)
-
 	req := &pb.AddResourceRelationshipsRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -205,6 +202,7 @@ func TestInventoryService_AddResourceRelationships_AutoCreatesResource(t *testin
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, repo := newAddRelationshipsTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -229,8 +227,6 @@ func TestInventoryService_AddResourceRelationships_AutoCreatesResource(t *testin
 // validates that auto-creation is rejected with INVALID_ARGUMENT when the
 // schema requires common fields the request does not provide.
 func TestInventoryService_AddResourceRelationships_AutoCreateMissingRequiredCommon(t *testing.T) {
-	cfg, _ := newAddRelationshipsTestServer(t)
-
 	// host requires workspace_id in the common representation; the add only
 	// provides reporter fields, so the auto-create must be rejected.
 	req := &pb.AddResourceRelationshipsRequest{
@@ -244,6 +240,7 @@ func TestInventoryService_AddResourceRelationships_AutoCreateMissingRequiredComm
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, _ := newAddRelationshipsTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -257,8 +254,6 @@ func TestInventoryService_AddResourceRelationships_AutoCreateMissingRequiredComm
 // validates that a request carrying neither a reporter nor a common
 // representation is rejected with INVALID_ARGUMENT.
 func TestInventoryService_AddResourceRelationships_BothRepresentationsAbsent(t *testing.T) {
-	cfg, _ := newAddRelationshipsTestServer(t)
-
 	req := &pb.AddResourceRelationshipsRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -267,6 +262,12 @@ func TestInventoryService_AddResourceRelationships_BothRepresentationsAbsent(t *
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg := TestServerConfig{
+			Authenticator: &StubAuthenticator{
+				Claims:   &authnapi.Claims{SubjectId: authnapi.SubjectId("tester"), AuthType: authnapi.AuthTypeXRhIdentity},
+				Decision: authnapi.Allow,
+			},
+		}
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -281,8 +282,6 @@ func TestInventoryService_AddResourceRelationships_BothRepresentationsAbsent(t *
 // that adding relationships to a tombstoned resource returns NOT_FOUND over
 // both transports.
 func TestInventoryService_AddResourceRelationships_TombstonedResource(t *testing.T) {
-	cfg, _ := newAddRelationshipsTestServer(t)
-
 	seed := &pb.ReportResourceRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -320,6 +319,7 @@ func TestInventoryService_AddResourceRelationships_TombstonedResource(t *testing
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, _ := newAddRelationshipsTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -338,8 +338,6 @@ func TestInventoryService_AddResourceRelationships_TombstonedResource(t *testing
 // TestInventoryService_AddResourceRelationships_MissingReporterType validates
 // that a request without a reporter type is rejected with INVALID_ARGUMENT.
 func TestInventoryService_AddResourceRelationships_MissingReporterType(t *testing.T) {
-	cfg, _ := newAddRelationshipsTestServer(t)
-
 	req := &pb.AddResourceRelationshipsRequest{
 		Type:               "host",
 		ReporterInstanceId: "instance-1",
@@ -350,6 +348,12 @@ func TestInventoryService_AddResourceRelationships_MissingReporterType(t *testin
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg := TestServerConfig{
+			Authenticator: &StubAuthenticator{
+				Claims:   &authnapi.Claims{SubjectId: authnapi.SubjectId("tester"), AuthType: authnapi.AuthTypeXRhIdentity},
+				Decision: authnapi.Allow,
+			},
+		}
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 

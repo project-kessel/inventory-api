@@ -101,3 +101,5 @@ See `internal/middleware/GUIDELINES.md` for the validation middleware implementa
 - **Request building**: `withBody(req, Check, httpEndpoint("POST /path"))`
 - **Assertions**: `Assert(t, res, requireError(codes.InvalidArgument))`
 - **Response extraction**: `resp := Extract(t, res, expectSuccess(func() *pb.Response{}))`
+- **Explicit persistence fixtures**: `newTestUsecase` leaves `Repo` nil unless supplied. Tests that reach persistence create a real `newTestRepo(t)` inside the per-protocol factory and pass it through `testUsecaseConfig.Repo`; the helper wires the repository and GORM transaction manager to the same isolated database. Authentication, meta-authorization denial, and early-validation tests must not provision unused persistence. The existing relations default remains unchanged until its separate migration.
+- **Unused endpoints**: Set only the use cases exercised by the test in `TestServerConfig`. Registering unrelated routes must not provision extra databases. Relationship endpoint tests supply their own database-backed use cases.

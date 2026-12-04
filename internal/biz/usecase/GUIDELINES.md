@@ -74,6 +74,8 @@ updatedCmd := fixture(t).Updated(resourceType, reporterType, instance, id, works
 txCmd := fixture(t).WithTransactionId(params..., "tx-123")
 ```
 
+Resource and relationship usecase tests that reach persistence use a production resource repository and GORM transaction manager over the same isolated database. In `usecase/resources`, opt in with `withResourceRepository()`; `newTestHarness` does not provision persistence by default. Authentication/authorization denial, configuration, and early-rejection paths leave unused persistence dependencies nil. Package-local `database_test.go` helpers select PostgreSQL by default or SQLite with `TEST_DB=sqlite`, and `TestMain` registers PostgreSQL cleanup through `testlifecycle.Run`. Existing relations collaborators remain unchanged until their separate migration.
+
 ### Authorization Testing Patterns
 
 **Authentication Stubs:**

@@ -17,9 +17,9 @@ import (
 	"github.com/project-kessel/inventory-api/internal/metricscollector"
 )
 
-// newRemoveTestHarness creates a test harness with a fake resource repository,
-// in-memory schema repository, and configurable meta-authorizer for exercising
-// the RemoveResourceRelationships use case in isolation.
+// newRemoveTestHarness creates a test harness with an opt-in isolated database-backed
+// resource repository, in-memory schema repository, and configurable meta-authorizer
+// for exercising the RemoveResourceRelationships use case.
 func newRemoveTestHarness(t *testing.T, opts ...removeHarnessOption) *removeTestHarness {
 	t.Helper()
 	cfg := &removeHarnessConfig{}
@@ -27,12 +27,15 @@ func newRemoveTestHarness(t *testing.T, opts ...removeHarnessOption) *removeTest
 		o(cfg)
 	}
 
-	resourceRepo := data.NewFakeResourceRepository()
+	mc := metricscollector.NewFakeMetricsCollector()
+	var resourceRepo model.ResourceRepository
+	if cfg.withResourceRepository {
+		resourceRepo = newTestResourceRepository(t, mc)
+	}
 	schemaRepo := newFakeSchemaRepository(t)
 	if cfg.schemaRepo != nil {
 		schemaRepo = cfg.schemaRepo
 	}
-	mc := metricscollector.NewFakeMetricsCollector()
 	var metaAuth metaauthorizer.MetaAuthorizer
 	if cfg.meta != nil {
 		metaAuth = cfg.meta
@@ -71,8 +74,9 @@ type removeTestHarness struct {
 type removeHarnessOption func(*removeHarnessConfig)
 
 type removeHarnessConfig struct {
-	meta       *recordingMetaAuthorizer
-	schemaRepo model.SchemaRepository
+	withResourceRepository bool
+	meta                   *recordingMetaAuthorizer
+	schemaRepo             model.SchemaRepository
 }
 
 // withRemoveMeta returns a harness option that sets the meta-authorizer decision.
@@ -172,7 +176,7 @@ func reporterPreferencesAt(t *testing.T, h *removeTestHarness, localResourceId s
 
 // TestRemoveResourceRelationships_RemovesFromExisting validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_RemovesFromExisting(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights", "Ansible"},
@@ -196,7 +200,7 @@ func TestRemoveResourceRelationships_RemovesFromExisting(t *testing.T) {
 
 // TestRemoveResourceRelationships_RemovesMultipleValues validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_RemovesMultipleValues(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights", "Ansible", "OpenShift"},
@@ -213,7 +217,7 @@ func TestRemoveResourceRelationships_RemovesMultipleValues(t *testing.T) {
 
 // TestRemoveResourceRelationships_RemovesAllValues validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_RemovesAllValues(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights"},
@@ -241,7 +245,7 @@ func TestRemoveResourceRelationships_RemovesAllValues(t *testing.T) {
 
 // TestRemoveResourceRelationships_NonExistentValueIsIdempotent validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_NonExistentValueIsIdempotent(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights"},
@@ -261,7 +265,7 @@ func TestRemoveResourceRelationships_NonExistentValueIsIdempotent(t *testing.T) 
 
 // TestRemoveResourceRelationships_NoExistingRelationshipsOfType validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_NoExistingRelationshipsOfType(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_billing_account": "acct-1",
@@ -278,7 +282,7 @@ func TestRemoveResourceRelationships_NoExistingRelationshipsOfType(t *testing.T)
 
 // TestRemoveResourceRelationships_ResourceNotFound validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_ResourceNotFound(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	cmd := removeCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -290,7 +294,7 @@ func TestRemoveResourceRelationships_ResourceNotFound(t *testing.T) {
 
 // TestRemoveResourceRelationships_TombstonedResourceReturnsNotFound validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_TombstonedResourceReturnsNotFound(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -323,7 +327,7 @@ func TestRemoveResourceRelationships_TombstonedResourceReturnsNotFound(t *testin
 
 // TestRemoveResourceRelationships_SingleValuedFieldRemoved validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_SingleValuedFieldRemoved(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_billing_account": "acct-1",
@@ -343,7 +347,7 @@ func TestRemoveResourceRelationships_SingleValuedFieldRemoved(t *testing.T) {
 
 // TestRemoveResourceRelationships_SingleValuedNonMatchingValueNoOp validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_SingleValuedNonMatchingValueNoOp(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_billing_account": "acct-1",
@@ -366,7 +370,7 @@ func TestRemoveResourceRelationships_SingleValuedNonMatchingValueNoOp(t *testing
 
 // TestRemoveResourceRelationships_CommonScopedRemoval validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_CommonScopedRemoval(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -389,7 +393,7 @@ func TestRemoveResourceRelationships_CommonScopedRemoval(t *testing.T) {
 
 // TestRemoveResourceRelationships_TransactionIdAlreadyProcessedSkipsWrite validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_TransactionIdAlreadyProcessedSkipsWrite(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	txid := model.NewTransactionId("tx-already-processed-remove")
 	seed := reportCommand(t, "root", map[string]interface{}{
@@ -446,7 +450,7 @@ func TestRemoveResourceRelationships_MetaAuthzDenied(t *testing.T) {
 
 // TestRemoveResourceRelationships_UsesReportResourceRelation validates the corresponding user-story scenario.
 func TestRemoveResourceRelationships_UsesReportResourceRelation(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -487,7 +491,7 @@ func TestRemoveResourceRelationships_RejectsAttributeFields(t *testing.T) {
 // validates that removing relationship-typed fields from both representation
 // streams succeeds when the schemas carry relation metadata.
 func TestRemoveResourceRelationships_AcceptsRelationFieldsUnderUnifiedSchema(t *testing.T) {
-	h := newRemoveTestHarness(t, withRemoveMeta(true), withRemoveSchemaRepository(newUnifiedSchemaRepository(t)))
+	h := newRemoveTestHarness(t, withRemoveResourceRepository(), withRemoveMeta(true), withRemoveSchemaRepository(newUnifiedSchemaRepository(t)))
 
 	seed := reportCommand(t, "ws-attr-2", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights"},

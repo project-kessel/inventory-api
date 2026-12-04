@@ -21,14 +21,14 @@ import (
 )
 
 // newRemoveHandlerTestServer builds a TestServerConfig whose resources and
-// remove-relationships use cases share the same fake repository and schema
+// remove-relationships use cases share the same database-backed repository and schema
 // repository, so resources reported through ReportResource are visible to
 // RemoveResourceRelationships. The host common schema requires workspace_id so
 // that removal validation behavior is observable through the endpoint.
 func newRemoveHandlerTestServer(t *testing.T) (TestServerConfig, model.ResourceRepository) {
 	t.Helper()
 
-	repo := data.NewFakeResourceRepository()
+	repo, _ := newTestRepo(t)
 	schemaRepo := data.NewInMemorySchemaRepository()
 
 	hostType, err := model.NewResourceType("host")
@@ -123,8 +123,6 @@ func removeHandlerStrPtr(s string) *string {
 // validates that only the named relationship values are removed from an
 // existing resource over both gRPC and HTTP.
 func TestInventoryService_RemoveResourceRelationships_RemovesFromExisting(t *testing.T) {
-	cfg, repo := newRemoveHandlerTestServer(t)
-
 	// Seed a host with two reporter relationships and a common workspace_id.
 	seed := &pb.ReportResourceRequest{
 		Type:               "host",
@@ -155,6 +153,7 @@ func TestInventoryService_RemoveResourceRelationships_RemovesFromExisting(t *tes
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, repo := newRemoveHandlerTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -180,8 +179,6 @@ func TestInventoryService_RemoveResourceRelationships_RemovesFromExisting(t *tes
 // validates that removing values that are not present is an idempotent no-op:
 // the request succeeds without altering the stored representation.
 func TestInventoryService_RemoveResourceRelationships_NonExistentValueIsIdempotent(t *testing.T) {
-	cfg, repo := newRemoveHandlerTestServer(t)
-
 	seed := &pb.ReportResourceRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -211,6 +208,7 @@ func TestInventoryService_RemoveResourceRelationships_NonExistentValueIsIdempote
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, repo := newRemoveHandlerTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -233,8 +231,6 @@ func TestInventoryService_RemoveResourceRelationships_NonExistentValueIsIdempote
 // that removing relationships from a resource that does not exist returns
 // NOT_FOUND over both transports.
 func TestInventoryService_RemoveResourceRelationships_ResourceNotFound(t *testing.T) {
-	cfg, _ := newRemoveHandlerTestServer(t)
-
 	req := &pb.RemoveResourceRelationshipsRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -246,6 +242,7 @@ func TestInventoryService_RemoveResourceRelationships_ResourceNotFound(t *testin
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, _ := newRemoveHandlerTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -259,8 +256,6 @@ func TestInventoryService_RemoveResourceRelationships_ResourceNotFound(t *testin
 // validates that removing relationships from a tombstoned resource returns
 // NOT_FOUND over both transports.
 func TestInventoryService_RemoveResourceRelationships_TombstonedResource(t *testing.T) {
-	cfg, _ := newRemoveHandlerTestServer(t)
-
 	seed := &pb.ReportResourceRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -298,6 +293,7 @@ func TestInventoryService_RemoveResourceRelationships_TombstonedResource(t *test
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg, _ := newRemoveHandlerTestServer(t)
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -317,8 +313,6 @@ func TestInventoryService_RemoveResourceRelationships_TombstonedResource(t *test
 // validates that a request carrying neither a reporter nor a common
 // representation is rejected with INVALID_ARGUMENT.
 func TestInventoryService_RemoveResourceRelationships_BothRepresentationsAbsent(t *testing.T) {
-	cfg, _ := newRemoveHandlerTestServer(t)
-
 	req := &pb.RemoveResourceRelationshipsRequest{
 		Type:               "host",
 		ReporterType:       "hbi",
@@ -327,6 +321,12 @@ func TestInventoryService_RemoveResourceRelationships_BothRepresentationsAbsent(
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg := TestServerConfig{
+			Authenticator: &StubAuthenticator{
+				Claims:   &authnapi.Claims{SubjectId: authnapi.SubjectId("tester"), AuthType: authnapi.AuthTypeXRhIdentity},
+				Decision: authnapi.Allow,
+			},
+		}
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 
@@ -341,8 +341,6 @@ func TestInventoryService_RemoveResourceRelationships_BothRepresentationsAbsent(
 // validates that a request without a reporter type is rejected with
 // INVALID_ARGUMENT.
 func TestInventoryService_RemoveResourceRelationships_MissingReporterType(t *testing.T) {
-	cfg, _ := newRemoveHandlerTestServer(t)
-
 	req := &pb.RemoveResourceRelationshipsRequest{
 		Type:               "host",
 		ReporterInstanceId: "instance-1",
@@ -353,6 +351,12 @@ func TestInventoryService_RemoveResourceRelationships_MissingReporterType(t *tes
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		cfg := TestServerConfig{
+			Authenticator: &StubAuthenticator{
+				Claims:   &authnapi.Claims{SubjectId: authnapi.SubjectId("tester"), AuthType: authnapi.AuthTypeXRhIdentity},
+				Decision: authnapi.Allow,
+			},
+		}
 		return cfg, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
 

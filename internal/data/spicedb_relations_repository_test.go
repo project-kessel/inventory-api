@@ -892,13 +892,15 @@ func TestSpiceDbRepository_CheckPermission(t *testing.T) {
 			WithReporterType(model.DeserializeReporterType("rbac")).
 			WithSubjectType(model.DeserializeResourceType("principal")))
 
-	_, err = spiceDbRepo.DeleteTuples(ctx, filter, nil)
+	deleteResp, err := spiceDbRepo.DeleteTuples(ctx, filter, nil)
 	if !assert.NoError(t, err) {
 		return
 	}
 
+	// Unspecified consistency may still observe the grant; require the deletion's revision.
+	deleteConsistency := model.NewConsistencyAtLeastAsFresh(deleteResp.ConsistencyToken())
 	// zed permission check rbac/workspace:test view_widget rbac/principal:bob --explain
-	resp2, err := spiceDbRepo.Check(ctx, rel, model.NewConsistencyUnspecified())
+	resp2, err := spiceDbRepo.Check(ctx, rel, deleteConsistency)
 	if !assert.NoError(t, err) {
 		return
 	}

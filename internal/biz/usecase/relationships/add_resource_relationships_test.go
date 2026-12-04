@@ -33,13 +33,14 @@ type testHarness struct {
 type harnessOption func(*harnessConfig)
 
 type harnessConfig struct {
-	meta       *recordingMetaAuthorizer
-	schemaRepo model.SchemaRepository
+	withResourceRepository bool
+	meta                   *recordingMetaAuthorizer
+	schemaRepo             model.SchemaRepository
 }
 
-// newTestHarness creates a test harness with a fake resource repository,
-// in-memory schema repository, and configurable meta-authorizer for exercising
-// the AddResourceRelationships use case in isolation.
+// newTestHarness creates a test harness with an opt-in isolated database-backed
+// resource repository, in-memory schema repository, and configurable meta-authorizer
+// for exercising the AddResourceRelationships use case.
 func newTestHarness(t *testing.T, opts ...harnessOption) *testHarness {
 	t.Helper()
 	cfg := &harnessConfig{}
@@ -47,12 +48,15 @@ func newTestHarness(t *testing.T, opts ...harnessOption) *testHarness {
 		o(cfg)
 	}
 
-	resourceRepo := data.NewFakeResourceRepository()
+	mc := metricscollector.NewFakeMetricsCollector()
+	var resourceRepo model.ResourceRepository
+	if cfg.withResourceRepository {
+		resourceRepo = newTestResourceRepository(t, mc)
+	}
 	schemaRepo := newFakeSchemaRepository(t)
 	if cfg.schemaRepo != nil {
 		schemaRepo = cfg.schemaRepo
 	}
-	mc := metricscollector.NewFakeMetricsCollector()
 	var metaAuth metaauthorizer.MetaAuthorizer
 	if cfg.meta != nil {
 		metaAuth = cfg.meta
@@ -363,7 +367,7 @@ func reportCommand(t *testing.T, localResourceId string, reporterData, commonDat
 }
 
 // reporterPreferences reads the current direct_service_preferences values
-// from the fake repository for merge assertions.
+// from the persisted representation for merge assertions.
 func reporterPreferences(t *testing.T, h *testHarness, localResourceId string) []interface{} {
 	t.Helper()
 	key := createReporterResourceKey(t, localResourceId, "workspace", "features", "features-instance-1")
@@ -383,7 +387,7 @@ func reporterPreferences(t *testing.T, h *testHarness, localResourceId string) [
 
 // TestAddResourceRelationships_AutoCreatesResource validates the corresponding user-story scenario.
 func TestAddResourceRelationships_AutoCreatesResource(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	cmd := addCommand(t, "new-workspace", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -404,7 +408,7 @@ func TestAddResourceRelationships_AutoCreatesResource(t *testing.T) {
 
 // TestAddResourceRelationships_MergesIntoExisting validates the corresponding user-story scenario.
 func TestAddResourceRelationships_MergesIntoExisting(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights"},
@@ -430,7 +434,7 @@ func TestAddResourceRelationships_MergesIntoExisting(t *testing.T) {
 
 // TestAddResourceRelationships_MergesMultipleValues validates the corresponding user-story scenario.
 func TestAddResourceRelationships_MergesMultipleValues(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -447,7 +451,7 @@ func TestAddResourceRelationships_MergesMultipleValues(t *testing.T) {
 
 // TestAddResourceRelationships_ExistingValueIsIdempotent validates the corresponding user-story scenario.
 func TestAddResourceRelationships_ExistingValueIsIdempotent(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL", "Insights"},
@@ -464,7 +468,7 @@ func TestAddResourceRelationships_ExistingValueIsIdempotent(t *testing.T) {
 
 // TestAddResourceRelationships_SingleValuedFieldSetWhenAbsent validates the corresponding user-story scenario.
 func TestAddResourceRelationships_SingleValuedFieldSetWhenAbsent(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -484,7 +488,7 @@ func TestAddResourceRelationships_SingleValuedFieldSetWhenAbsent(t *testing.T) {
 
 // TestAddResourceRelationships_SingleValuedFieldConflictRejected validates the corresponding user-story scenario.
 func TestAddResourceRelationships_SingleValuedFieldConflictRejected(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_billing_account": "acct-1",
@@ -507,7 +511,7 @@ func TestAddResourceRelationships_SingleValuedFieldConflictRejected(t *testing.T
 
 // TestAddResourceRelationships_CommonScopedMerge validates the corresponding user-story scenario.
 func TestAddResourceRelationships_CommonScopedMerge(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	// Seed a reporter-only representation (no common data yet)
 	seed := reportCommand(t, "root", map[string]interface{}{
@@ -530,7 +534,7 @@ func TestAddResourceRelationships_CommonScopedMerge(t *testing.T) {
 
 // TestAddResourceRelationships_TombstonedResourceReturnsNotFound validates the corresponding user-story scenario.
 func TestAddResourceRelationships_TombstonedResourceReturnsNotFound(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	seed := reportCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -564,7 +568,7 @@ func TestAddResourceRelationships_TombstonedResourceReturnsNotFound(t *testing.T
 
 // TestAddResourceRelationships_AutoCreateRejectedWhenRequiredFieldsMissing validates the corresponding user-story scenario.
 func TestAddResourceRelationships_AutoCreateRejectedWhenRequiredFieldsMissing(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	// host/hbi requires workspace_id in the common representation; the add
 	// only provides reporter fields, so the auto-create must be rejected.
@@ -601,7 +605,7 @@ func TestAddResourceRelationships_AutoCreateRejectedWhenRequiredFieldsMissing(t 
 
 // TestAddResourceRelationships_TransactionIdAlreadyProcessedSkipsWrite validates the corresponding user-story scenario.
 func TestAddResourceRelationships_TransactionIdAlreadyProcessedSkipsWrite(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	txid := model.NewTransactionId("tx-already-processed")
 	seed := reportCommand(t, "root", map[string]interface{}{
@@ -660,7 +664,7 @@ func TestAddResourceRelationships_MetaAuthzDenied(t *testing.T) {
 
 // TestAddResourceRelationships_UsesReportResourceRelation validates the corresponding user-story scenario.
 func TestAddResourceRelationships_UsesReportResourceRelation(t *testing.T) {
-	h := newTestHarness(t, withMeta(true))
+	h := newTestHarness(t, withResourceRepository(), withMeta(true))
 
 	cmd := addCommand(t, "root", map[string]interface{}{
 		"direct_service_preferences": []interface{}{"RHEL"},
@@ -695,7 +699,7 @@ func TestAddResourceRelationships_RejectsAttributeFields(t *testing.T) {
 // are accepted when the schemas carry relation metadata, auto-creating the
 // resource as usual.
 func TestAddResourceRelationships_AcceptsRelationFieldsUnderUnifiedSchema(t *testing.T) {
-	h := newTestHarness(t, withSchemaRepository(newUnifiedSchemaRepository(t)))
+	h := newTestHarness(t, withResourceRepository(), withSchemaRepository(newUnifiedSchemaRepository(t)))
 
 	cmd := addCommand(t, "ws-attr-2",
 		map[string]interface{}{"direct_service_preferences": []interface{}{"service-a"}},

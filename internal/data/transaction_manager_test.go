@@ -139,6 +139,35 @@ func TestGormTransactionManager_TransactionFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), expectedError.Error())
 }
 
+func TestGormTransactionManager_BusinessErrorRollsBackWrites(t *testing.T) {
+	db := setupTestDB(t)
+	tm := NewGormTransactionManager(metricscollector.NewFakeMetricsCollector(), 3)
+	require.NoError(t, db.Exec("CREATE TABLE business_error_writes (id INTEGER PRIMARY KEY)").Error)
+
+	businessError := errors.New("business rule rejected write")
+	attempts := 0
+	err := tm.HandleSerializableTransaction("business_error_rollback", db, func(tx *gorm.DB) error {
+		attempts++
+		if err := tx.Exec("INSERT INTO business_error_writes VALUES (1)").Error; err != nil {
+			return err
+		}
+		return fmt.Errorf("saving resource: %w", businessError)
+	})
+	require.ErrorIs(t, err, businessError)
+	assert.Equal(t, 1, attempts, "business errors must not be retried")
+
+	var count int64
+	require.NoError(t, db.Table("business_error_writes").Count(&count).Error)
+	assert.Zero(t, count, "writes preceding a business error must be rolled back")
+
+	err = tm.HandleSerializableTransaction("commit_after_business_error", db, func(tx *gorm.DB) error {
+		return tx.Exec("INSERT INTO business_error_writes VALUES (1)").Error
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Table("business_error_writes").Count(&count).Error)
+	assert.EqualValues(t, 1, count, "a subsequent successful transaction must commit")
+}
+
 func TestGormTransactionManager_MultipleRetries(t *testing.T) {
 	db := setupTestDB(t)
 	mc := metricscollector.NewFakeMetricsCollector()

@@ -13,12 +13,63 @@ import (
 	"github.com/project-kessel/inventory-api/internal/testutil"
 	"github.com/project-kessel/inventory-api/internal/testutil/testlifecycle"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 func TestMain(m *testing.M) {
 	os.Exit(testlifecycle.Run(m, TerminateSharedSpiceDB))
+}
+
+// TestSharedEndpointPreservesStartupError verifies repeated requests retain the
+// original cause, whether startup returned a partial container or no container.
+func TestSharedEndpointPreservesStartupError(t *testing.T) {
+	// Shared-state tests must finish before the parallel fixture tests begin.
+	originalContainer, originalEndpoint, originalError := shared.container, shared.endpoint, shared.startErr
+	t.Cleanup(func() {
+		shared.container, shared.endpoint, shared.startErr = originalContainer, originalEndpoint, originalError
+	})
+	for _, partialContainer := range []bool{true, false} {
+		name := "without container"
+		if partialContainer {
+			name = "with partial container"
+		}
+		t.Run(name, func(t *testing.T) {
+			startupError := errors.New("SpiceDB startup failed: runtime connection closed")
+			shared.container = nil
+			if partialContainer {
+				shared.container = &testcontainers.DockerContainer{}
+			}
+			ownedContainer := shared.container
+			shared.endpoint, shared.startErr = "", startupError
+			for range 2 {
+				endpoint, err := sharedEndpoint()
+				require.Empty(t, endpoint)
+				require.ErrorIs(t, err, startupError)
+				require.Contains(t, err.Error(), startupError.Error())
+				require.Same(t, startupError, shared.startErr)
+				require.True(t, ownedContainer == shared.container, "startup failure must preserve container ownership")
+			}
+			if !partialContainer {
+				require.NoError(t, TerminateSharedSpiceDB())
+				require.Nil(t, shared.startErr, "cleanup must reset errors even when no container was created")
+			}
+		})
+	}
+}
+
+// TestTerminateSharedSpiceDBClearsStartupError verifies successful termination
+// releases ownership and resets failed startup state so the fixture can restart.
+func TestTerminateSharedSpiceDBClearsStartupError(t *testing.T) {
+	New(t)
+	shared.startErr = errors.New("endpoint discovery failed")
+	require.NoError(t, TerminateSharedSpiceDB())
+	require.Nil(t, shared.container)
+	require.Empty(t, shared.endpoint)
+	require.Nil(t, shared.startErr)
+	require.NoError(t, TerminateSharedSpiceDB(), "cleanup remains idempotent")
+	New(t)
 }
 
 func TestNewSkipsForSQLiteWithoutProbingRuntime(t *testing.T) {

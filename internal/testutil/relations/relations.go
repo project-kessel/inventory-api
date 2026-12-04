@@ -35,6 +35,7 @@ var shared struct {
 	sync.Mutex
 	container *testcontainers.DockerContainer
 	endpoint  string
+	startErr  error
 }
 
 var containerRuntimeHealth = sync.OnceValue(checkContainerRuntime)
@@ -96,10 +97,10 @@ func New(t testing.TB) *data.SpiceDBRelationsRepository {
 func sharedEndpoint() (string, error) {
 	shared.Lock()
 	defer shared.Unlock()
+	if shared.startErr != nil {
+		return "", fmt.Errorf("shared SpiceDB startup previously failed: %w", shared.startErr)
+	}
 	if shared.container != nil {
-		if shared.endpoint == "" {
-			return "", fmt.Errorf("shared SpiceDB endpoint discovery previously failed")
-		}
 		return shared.endpoint, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -113,15 +114,18 @@ func sharedEndpoint() (string, error) {
 	// even then so TestMain removes it.
 	shared.container = container
 	if err != nil {
-		return "", fmt.Errorf("start SpiceDB: %w", err)
+		shared.startErr = fmt.Errorf("start SpiceDB: %w", err)
+		return "", shared.startErr
 	}
 	host, err := container.Host(ctx)
 	if err != nil {
-		return "", fmt.Errorf("get SpiceDB host: %w", err)
+		shared.startErr = fmt.Errorf("get SpiceDB host: %w", err)
+		return "", shared.startErr
 	}
 	port, err := container.MappedPort(ctx, "50051/tcp")
 	if err != nil {
-		return "", fmt.Errorf("get SpiceDB port: %w", err)
+		shared.startErr = fmt.Errorf("get SpiceDB port: %w", err)
+		return "", shared.startErr
 	}
 	shared.endpoint = net.JoinHostPort(host, port.Port())
 	return shared.endpoint, nil
@@ -168,15 +172,15 @@ func resourceReference(t testing.TB, reporterType, resourceType, resourceID stri
 func TerminateSharedSpiceDB() error {
 	shared.Lock()
 	defer shared.Unlock()
-	if shared.container == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := shared.container.Terminate(ctx); err != nil {
-		return fmt.Errorf("terminate shared SpiceDB: %w", err)
+	if shared.container != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := shared.container.Terminate(ctx); err != nil {
+			return fmt.Errorf("terminate shared SpiceDB: %w", err)
+		}
 	}
 	shared.container = nil
 	shared.endpoint = ""
+	shared.startErr = nil
 	return nil
 }

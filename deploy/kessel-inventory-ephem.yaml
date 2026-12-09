@@ -104,7 +104,6 @@ objects:
           partitions: 1
           replicas: 3
       dependencies:
-        - kessel-relations
         - kessel-kafkaconnect
       deployments:
         - name: api
@@ -364,6 +363,149 @@ objects:
                 - name: config-volume
                   configMap:
                     name: ${INVENTORY_API_CONFIG_NAME}
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: postgres-secret
+    stringData:
+      POSTGRESQL_DATABASE: authz
+      POSTGRESQL_USER: authz
+      POSTGRESQL_PASSWORD: SuperSecretPassword
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: dev-spicedb-config
+    stringData:
+      preshared_key: "averysecretpresharedkey"
+      datastore_uri: postgres://authz:SuperSecretPassword@postgres:5432/authz?sslmode=disable
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      labels:
+        app: postgres
+      name: postgres
+    spec:
+      strategy:
+        type: Recreate
+      selector:
+        matchLabels:
+          app: postgres
+      template:
+        metadata:
+          labels:
+            app: postgres
+        spec:
+          containers:
+          - env:
+            - name: POSTGRESQL_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRESQL_DATABASE
+            - name: POSTGRESQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRESQL_USER
+            - name: POSTGRESQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRESQL_PASSWORD
+            - name: PGDATA
+              value: /var/lib/pgsql/data
+            image: registry.redhat.io/rhel9/postgresql-16:9.5-1744136555
+            imagePullPolicy: Always
+            name: postgres
+            ports:
+            - containerPort: 5432
+              protocol: TCP
+            resources:
+              limits:
+                cpu: ${SPICEDB_POSTGRES_CPU_LIMIT}
+                memory: ${SPICEDB_POSTGRES_MEMORY_LIMIT}
+              requests:
+                cpu: ${SPICEDB_POSTGRES_CPU_REQUEST}
+                memory: ${SPICEDB_POSTGRES_MEMORY_REQUEST}
+            volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/pgsql/data
+          volumes:
+          - name: postgres-data
+            persistentVolumeClaim:
+              claimName: postgres-data
+          restartPolicy: Always
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: postgres-data
+    spec:
+      accessModes:
+        - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: postgres
+      name: postgres
+    spec:
+      ports:
+      - name: http
+        port: 5432
+        protocol: TCP
+      selector:
+        app: postgres
+  - apiVersion: authzed.com/v1alpha1
+    kind: SpiceDBCluster
+    metadata:
+      name: relations-spicedb
+    spec:
+      config:
+        logLevel: debug
+        replicas: ${{SPICEDB_REPLICAS}}
+        datastoreEngine: postgres
+        image: ${{SPICEDB_IMAGE}}
+      secretName: dev-spicedb-config
+      patches:
+      - kind: Deployment
+        patch:
+          spec:
+            template:
+              spec:
+                affinity:
+                  podAntiAffinity:
+                    preferredDuringSchedulingIgnoredDuringExecution:
+                    - weight: 100
+                      podAffinityTerm:
+                        labelSelector:
+                          matchExpressions:
+                          - key: app.kubernetes.io/instance
+                            operator: In
+                            values:
+                            - relations-spicedb-spicedb
+                        topologyKey: kubernetes.io/hostname
+                containers:
+                - name: spicedb
+                  resources:
+                    requests:
+                      memory: ${SPICEDB_MEMORY_REQUEST}
+                      cpu: ${SPICEDB_CPU_REQUEST}
+                    limits:
+                      memory: ${SPICEDB_MEMORY_LIMIT}
+                      cpu: ${SPICEDB_CPU_LIMIT}
+                  env:
+                    - name: SPICEDB_DATASTORE_REVISION_QUANTIZATION_INTERVAL
+                      value: ${SPICEDB_QUANTIZATION_INTERVAL}
+                    - name: SPICEDB_DATASTORE_REVISION_QUANTIZATION_MAX_STALENESS_PERCENT
+                      value: ${SPICEDB_QUANTIZATION_STALENESS_PERCENT}
+                    - name: SPICEDB_DISPATCH_CLUSTER_ENABLED # disabled in ephem only to prevent errors with single pod
+                      value: "false"
+                    - name: SPICEDB_DISPATCH_UPSTREAM_ADDR # disabled in ephem only to prevent errors with single pod
+                      value: ""
+
 parameters:
   - description: Load reporter representations while processing consumer tuple events
     name: CONSUMER_LOAD_REPORTER_REPRESENTATION
@@ -435,3 +577,39 @@ parameters:
   - name: SPICEDB_SCHEMA_PATH
     description: Path to schema.zed within the repo
     value: configs/stage/schemas/schema.zed
+  - description: Number of pods for spiceDB service
+    name: SPICEDB_REPLICAS
+    value: '1'
+  - description: SpiceDB Image
+    name: SPICEDB_IMAGE
+    value: quay.io/redhat-services-prod/project-kessel-tenant/kessel-relations/spicedb:latest
+  - description: SpiceDB quantization interval in seconds
+    name: SPICEDB_QUANTIZATION_INTERVAL
+    value: '10s'
+  - description: SpiceDB quantization max staleness percent (float)
+    name: SPICEDB_QUANTIZATION_STALENESS_PERCENT
+    value: '1.0'
+  - description: SpiceDB CPU Request
+    name: SPICEDB_CPU_REQUEST
+    value: 200m
+  - description: SpiceDB CPU Limit
+    name: SPICEDB_CPU_LIMIT
+    value: 500m
+  - description: SpiceDB Memory Request
+    name: SPICEDB_MEMORY_REQUEST
+    value: 128Mi
+  - description: SpiceDB Memory Limit
+    name: SPICEDB_MEMORY_LIMIT
+    value: 128Mi
+  - description: SpiceDB Postgres CPU Request
+    name: SPICEDB_POSTGRES_CPU_REQUEST
+    value: 200m
+  - description: SpiceDB Postgres CPU Limit
+    name: SPICEDB_POSTGRES_CPU_LIMIT
+    value: 500m
+  - description: SpiceDB Postgres Memory Request
+    name: SPICEDB_POSTGRES_MEMORY_REQUEST
+    value: 128Mi
+  - description: SpiceDB Postgres Memory Limit
+    name: SPICEDB_POSTGRES_MEMORY_LIMIT
+    value: 128Mi

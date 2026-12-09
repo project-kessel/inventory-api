@@ -15,6 +15,9 @@ objects:
           max-serialization-retries: 10
           outbox-mode: wal
         authn:
+          # EPHEMERAL ONLY: Allow tenant teams to use tuple endpoints without authentication.
+          # This bypasses tuple metadata authorization.
+          allow-unauthenticated: true
           authenticator:
             type: first_match
             chain:

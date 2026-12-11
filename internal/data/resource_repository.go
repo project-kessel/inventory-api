@@ -326,7 +326,7 @@ func (r *resourceRepository) FindCurrentAndPreviousVersionedRepresentations(
 // The version predicate is a single equality match instead of an IN list so that
 // PostgreSQL can use the (resource_id, version) primary key. Current and previous
 // versions are therefore fetched with two statements; see
-// resource_repository_query_test.go for the query-shape guard.
+// resource_repository_plan_test.go for the PostgreSQL execution-plan guard.
 func (r *resourceRepository) fetchCommonRepresentation(db *gorm.DB, key bizmodel.ReporterResourceKey, version uint) (bizmodel.Representation, *bizmodel.Version, error) {
 	type commonRepresentationRow struct {
 		Data    internal.JsonObject

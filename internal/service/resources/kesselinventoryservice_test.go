@@ -140,7 +140,8 @@ func newTestServer(t *testing.T, cfg TestServerConfig) pb.KesselInventoryService
 }
 
 // testUsecaseConfig holds optional overrides for constructing a test Usecase.
-// All fields have sensible defaults when left as zero values.
+// Repo defaults to nil for tests that do not exercise persistence; other fields
+// have sensible defaults when left as zero values.
 type testUsecaseConfig struct {
 	Repo           model.ResourceRepository
 	SchemaRepo     model.SchemaRepository
@@ -152,11 +153,10 @@ type testUsecaseConfig struct {
 
 // newTestUsecase constructs a Usecase with test defaults.
 // Override specific fields via testUsecaseConfig; unset fields use defaults.
+// Tests exercising persistence must explicitly supply Repo from newTestRepo(t).
+// Otherwise it remains nil, without provisioning a database.
 func newTestUsecase(t *testing.T, cfg testUsecaseConfig) *usecase.Usecase {
-	repo := cfg.Repo
-	if repo == nil {
-		repo = data.NewFakeResourceRepository()
-	}
+	t.Helper()
 
 	schemaRepo := cfg.SchemaRepo
 	if schemaRepo == nil {
@@ -186,7 +186,7 @@ func newTestUsecase(t *testing.T, cfg testUsecaseConfig) *usecase.Usecase {
 	}
 
 	return usecase.New(
-		repo,
+		cfg.Repo,
 		schemaRepo,
 		authzImpl,
 		namespace,
@@ -1112,8 +1112,9 @@ func TestInventoryService_ReportResource_Success(t *testing.T) {
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		repo, _ := newTestRepo(t)
 		return TestServerConfig{
-			Usecase:       newTestUsecase(t, testUsecaseConfig{}),
+			Usecase:       newTestUsecase(t, testUsecaseConfig{Repo: repo}),
 			Authenticator: &StubAuthenticator{Claims: claims, Decision: authnapi.Allow},
 		}, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
@@ -1188,9 +1189,10 @@ func TestInventoryService_DeleteResource_Success(t *testing.T) {
 			},
 		},
 	}
-	uc := newTestUsecase(t, testUsecaseConfig{})
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		repo, _ := newTestRepo(t)
+		uc := newTestUsecase(t, testUsecaseConfig{Repo: repo})
 		return TestServerConfig{
 			Usecase:       uc,
 			Authenticator: &StubAuthenticator{Claims: claims, Decision: authnapi.Allow},
@@ -1330,9 +1332,10 @@ func TestInventoryService_ReportResource_Update(t *testing.T) {
 			},
 		},
 	}
-	uc := newTestUsecase(t, testUsecaseConfig{})
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		repo, _ := newTestRepo(t)
+		uc := newTestUsecase(t, testUsecaseConfig{Repo: repo})
 		return TestServerConfig{
 			Usecase:       uc,
 			Authenticator: &StubAuthenticator{Claims: claims, Decision: authnapi.Allow},
@@ -1490,9 +1493,10 @@ func TestInventoryService_ReportResource_Update_DifferentReporterInstance(t *tes
 			},
 		},
 	}
-	uc := newTestUsecase(t, testUsecaseConfig{})
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		repo, _ := newTestRepo(t)
+		uc := newTestUsecase(t, testUsecaseConfig{Repo: repo})
 		return TestServerConfig{
 			Usecase:       uc,
 			Authenticator: &StubAuthenticator{Claims: claims, Decision: authnapi.Allow},
@@ -1811,7 +1815,8 @@ func TestInventoryService_DeleteResource_WithReporterInstanceId(t *testing.T) {
 			SubjectId: authnapi.SubjectId("reporter-service"),
 			AuthType:  authnapi.AuthTypeXRhIdentity,
 		}
-		uc := newTestUsecase(t, testUsecaseConfig{})
+		repo, _ := newTestRepo(t)
+		uc := newTestUsecase(t, testUsecaseConfig{Repo: repo})
 
 		// First, report a resource with specific instance ID
 		reportReq := &pb.ReportResourceRequest{
@@ -1863,14 +1868,15 @@ func TestInventoryService_DeleteResource_WithReporterInstanceId(t *testing.T) {
 }
 
 func TestInventoryService_DeleteResource_WithoutReporterInstanceId(t *testing.T) {
-	// Test that deleting without reporter instance ID uses empty string for instance,
-	// which creates a different reporter key than the original resource.
+	// Test that deleting without a reporter instance ID can find the resource
+	// reported with a specific instance ID.
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
 		claims := &authnapi.Claims{
 			SubjectId: authnapi.SubjectId("reporter-service"),
 			AuthType:  authnapi.AuthTypeXRhIdentity,
 		}
-		uc := newTestUsecase(t, testUsecaseConfig{})
+		repo, _ := newTestRepo(t)
+		uc := newTestUsecase(t, testUsecaseConfig{Repo: repo})
 
 		// First, report a resource with specific instance ID
 		reportReq := &pb.ReportResourceRequest{
@@ -1895,12 +1901,8 @@ func TestInventoryService_DeleteResource_WithoutReporterInstanceId(t *testing.T)
 			},
 		}
 
-		// Delete without instance ID (nil)
-		// FIXME: THIS IS BROKEN.
-		// Note: The current implementation uses empty string for instance ID when nil is provided,
-		// which creates a different reporter key. However, the FakeResourceRepository
-		// implementation seems to match by local_resource_id alone, allowing the delete.
-		// In a real implementation with a proper database, this might behave differently.
+		// Delete without instance ID (nil). The database repository leaves the
+		// reporter instance unconstrained when no instance ID is provided.
 		deleteReq := &pb.DeleteResourceRequest{
 			Reference: &pb.ResourceReference{
 				ResourceType: "host",
@@ -1920,7 +1922,7 @@ func TestInventoryService_DeleteResource_WithoutReporterInstanceId(t *testing.T)
 			res1 := tr.Invoke(ctx, withBody(reportReq, ReportResource, httpEndpoint("POST /api/kessel/v1beta2/resources")))
 			Assert(t, res1, requireSuccess())
 			res2 := tr.Invoke(ctx, withBody(deleteReq, DeleteResource, httpEndpoint("DELETE /api/kessel/v1beta2/resources")))
-			// The delete succeeds with the FakeResourceRepository, which matches on local_resource_id
+			// The delete succeeds even though the report supplied an instance ID.
 			Assert(t, res2, requireSuccess())
 		}
 	})
@@ -2331,8 +2333,9 @@ func TestInventoryService_DeleteResource_ResourceNotFound(t *testing.T) {
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		repo, _ := newTestRepo(t)
 		return TestServerConfig{
-			Usecase:       newTestUsecase(t, testUsecaseConfig{}),
+			Usecase:       newTestUsecase(t, testUsecaseConfig{Repo: repo}),
 			Authenticator: &StubAuthenticator{Claims: claims, Decision: authnapi.Allow},
 		}, func(t *testing.T, tr *Transport) {
 			ctx := context.Background()
@@ -3170,8 +3173,10 @@ func TestInventoryService_ReportResource_MetaAuthzProtocolBehavior(t *testing.T)
 	}
 
 	runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
+		repo, _ := newTestRepo(t)
 		return TestServerConfig{
 			Usecase: newTestUsecase(t, testUsecaseConfig{
+				Repo:           repo,
 				MetaAuthorizer: metaauthorizer.NewSimpleMetaAuthorizer(),
 			}),
 			Authenticator: &StubAuthenticator{Claims: claims, Decision: authnapi.Allow},
@@ -3629,8 +3634,7 @@ func TestInventoryService_ReportResource_ValidationErrorFormats(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			runServerTest(t, func(t *testing.T) (TestServerConfig, func(t *testing.T, tr *Transport)) {
-				repo, _ := newTestRepo(t)
-				uc := newTestUsecase(t, testUsecaseConfig{Repo: repo})
+				uc := newTestUsecase(t, testUsecaseConfig{})
 				req := &pb.ReportResourceRequest{
 					Type:               tc.resourceType,
 					ReporterType:       tc.reporterType,
@@ -4232,8 +4236,9 @@ func makeAuthzConfig(t *testing.T, authz *data.SimpleRelationsRepository, subjec
 
 func makeReportConfig(t *testing.T) TestServerConfig {
 	t.Helper()
+	repo, _ := newTestRepo(t)
 	return TestServerConfig{
-		Usecase: newTestUsecase(t, testUsecaseConfig{}),
+		Usecase: newTestUsecase(t, testUsecaseConfig{Repo: repo}),
 		Authenticator: &StubAuthenticator{
 			Claims:   &authnapi.Claims{SubjectId: authnapi.SubjectId("reporter-service"), AuthType: authnapi.AuthTypeXRhIdentity},
 			Decision: authnapi.Allow,

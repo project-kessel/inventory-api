@@ -88,12 +88,15 @@ Forbidden:
 
 Tests follow the same direction with one exception: infrastructure tests may
 construct other adapters (in-memory schema repo, simple relations repo).
-Application- and Presentation-layer tests also commonly construct concrete
-`internal/data` fakes/adapters (`data.NewFakeResourceRepository()`,
-`data.AllowAllRelationsRepository{}`, `data.NewSimpleRelationsRepository()`,
-`data.NewInMemorySchemaRepository()`) as **test doubles**, since this repo has
-no dedicated in-`model` fakes for these ports yet — this is the established
-convention, not a new violation. **Domain tests must not import
+Application- and Presentation-layer tests may construct concrete
+`internal/data` adapters, including the production resource repository and GORM
+transaction manager backed by the same isolated migrated test database.
+Resource/relationship usecase and resource-service tests use these real
+persistence adapters when storage is exercised; unused persistence dependencies
+remain nil. Legacy persistence fakes remain temporarily for consumers awaiting
+migration, not as a pattern for new tests. Existing relations collaborators
+(`data.AllowAllRelationsRepository{}`, `data.NewSimpleRelationsRepository()`)
+and the production `data.NewInMemorySchemaRepository()` remain supported. **Domain tests must not import
 `internal/data`.** Inject `nil` or a domain-level fake when the port is unused.
 
 Known pre-existing exceptions (do not re-file unless a PR adds *more* of these):
@@ -215,7 +218,7 @@ compiled check can.
 |---|---|
 | Main | Config meaning/validation; rare hermetic command tests |
 | Presentation | Protocol, error mapping, serialization; in-memory transport (bufconn) |
-| Application | Use cases with fake repos; hit branches reachable from the external API |
+| Application | Use cases with real database adapters when persistence is exercised; hit branches reachable from the external API |
 | Domain | Small, instant unit tests; full-object `assert.Equal`; no I/O |
 | Infrastructure | Adapter tests; contract tests defined next to the port, run per adapter |
 

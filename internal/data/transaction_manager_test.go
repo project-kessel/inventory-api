@@ -4,6 +4,7 @@ package data
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,15 +36,35 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
 			Logger: logger.Default.LogMode(logger.Silent),
 		})
-		assert.NoError(t, err)
+		require.NoError(t, err)
+		pool, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, pool.Close(), "close SQLite test database pool") })
 
 		// Enable foreign keys for SQLite (PostgreSQL enforces them by default)
-		db.Exec("PRAGMA foreign_keys = ON")
+		require.NoError(t, db.Exec("PRAGMA foreign_keys = ON").Error)
 
 		return db
 	}
 
 	return testutil.NewTestDB(t, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}, nil)
+}
+
+// TestSetupTestDB_ClosesPool verifies that the selected backend's pool is scoped
+// to the test that acquired it, not to the test binary's lifetime.
+func TestSetupTestDB_ClosesPool(t *testing.T) {
+	var pool *sql.DB
+	require.True(t, t.Run("database owner", func(t *testing.T) {
+		db := setupTestDB(t)
+		var err error
+		pool, err = db.DB()
+		require.NoError(t, err)
+		require.NoError(t, pool.Ping(), "pool must remain usable until the owning test finishes")
+	}))
+	require.NotNil(t, pool)
+	// Also close from the parent so a regression cannot leak the pool.
+	t.Cleanup(func() { assert.NoError(t, pool.Close()) })
+	require.ErrorContains(t, pool.Ping(), "database is closed", "owning test cleanup must close the pool")
 }
 
 // =============================================================================
@@ -116,6 +137,35 @@ func TestGormTransactionManager_TransactionFailure(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "transaction failed")
 	assert.Contains(t, err.Error(), expectedError.Error())
+}
+
+func TestGormTransactionManager_BusinessErrorRollsBackWrites(t *testing.T) {
+	db := setupTestDB(t)
+	tm := NewGormTransactionManager(metricscollector.NewFakeMetricsCollector(), 3)
+	require.NoError(t, db.Exec("CREATE TABLE business_error_writes (id INTEGER PRIMARY KEY)").Error)
+
+	businessError := errors.New("business rule rejected write")
+	attempts := 0
+	err := tm.HandleSerializableTransaction("business_error_rollback", db, func(tx *gorm.DB) error {
+		attempts++
+		if err := tx.Exec("INSERT INTO business_error_writes VALUES (1)").Error; err != nil {
+			return err
+		}
+		return fmt.Errorf("saving resource: %w", businessError)
+	})
+	require.ErrorIs(t, err, businessError)
+	assert.Equal(t, 1, attempts, "business errors must not be retried")
+
+	var count int64
+	require.NoError(t, db.Table("business_error_writes").Count(&count).Error)
+	assert.Zero(t, count, "writes preceding a business error must be rolled back")
+
+	err = tm.HandleSerializableTransaction("commit_after_business_error", db, func(tx *gorm.DB) error {
+		return tx.Exec("INSERT INTO business_error_writes VALUES (1)").Error
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Table("business_error_writes").Count(&count).Error)
+	assert.EqualValues(t, 1, count, "a subsequent successful transaction must commit")
 }
 
 func TestGormTransactionManager_MultipleRetries(t *testing.T) {

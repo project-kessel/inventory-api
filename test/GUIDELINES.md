@@ -53,6 +53,13 @@ Tests that deliberately remain on SQLite verify SQLite-specific fallback behavio
 
 CI runs `make test` on every pull request (see `build-test.yml`).
 
+### SpiceDB Test Image
+
+The data-layer SpiceDB integration harness pins its image version in
+`internal/data/spicedb_container.go`. Renovate proposes updates from Kessel's
+`SYNC.md`; see [SpiceDB test image updates](../docs/dev-guides/spicedb-test-image-updates.md)
+for the version policy, validation commands, and hosted rollout checks.
+
 ## Test Organization & File Structure
 
 ### Test File Naming

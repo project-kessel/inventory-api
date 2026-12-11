@@ -8,6 +8,28 @@
   "gomod": {
     "schedule": ["* 0-7 * * 0"]
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Keep the SpiceDB test image aligned with Kessel's synced upstream version",
+      "managerFilePatterns": ["/^internal/data/spicedb_container\\.go$/"],
+      "matchStrings": [
+        "(?:^|\\r?\\n)[\\t ]*SpicedbVersion[\\t ]*=[\\t ]*\"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "project-kessel/spicedb",
+      "datasourceTemplate": "custom.kessel-spicedb-sync",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "customDatasources": {
+    "kessel-spicedb-sync": {
+      "defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/project-kessel/spicedb/main/SYNC.md",
+      "format": "plain",
+      "transformTemplates": [
+        "($tags := releases.version[$contains($, /^TAG:/)]; $assert($count($tags) = 1, 'Expected exactly one TAG in SpiceDB SYNC.md'); $version := $trim($substringAfter($tags[0], 'TAG:')); $assert($contains($version, /^v[0-9]+\\.[0-9]+\\.[0-9]+$/), 'Expected a stable vMAJOR.MINOR.PATCH TAG in SpiceDB SYNC.md'); {'releases': [{'version': $version}]})"
+      ]
+    }
+  },
   "packageRules": [
     {
       "matchManagers": ["gomod", "github-actions"],
@@ -24,6 +46,18 @@
       "matchPackageNames": ["github.com/go-kratos/**"],
       "matchUpdateTypes": ["major"],
       "enabled": false
+    },
+    {
+      "description": "Propose Kessel-aligned SpiceDB test image updates separately for review",
+      "matchDatasources": ["custom.kessel-spicedb-sync"],
+      "enabled": true,
+      "schedule": ["* 0-7 * * 0"],
+      "groupName": "SpiceDB test image",
+      "automerge": false,
+      "rollbackPrs": false,
+      "prBodyNotes": [
+        "Tracks the TAG in [project-kessel/spicedb/SYNC.md](https://github.com/project-kessel/spicedb/blob/main/SYNC.md), not the newest upstream release or verified stage/prod deployment state. Tests continue to use the upstream authzed/spicedb image."
+      ]
     }
   ]
 }

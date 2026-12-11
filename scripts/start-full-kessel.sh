@@ -10,6 +10,7 @@ DEFAULT_RBAC_OVERRIDE="https://raw.githubusercontent.com/project-kessel/insights
 TEMP_DIR=""
 RBAC_CONFIG_SRC=""
 RBAC_OVERRIDE_PATH=""
+RBAC_OVERRIDE_DOWNLOADED="false"
 RBAC_INVENTORY_API_CONFIG_DIR="${TMPDIR:-/tmp}/inventory-api-full-kessel"
 INVENTORY_API_COMPOSE_OVERRIDE="${INVENTORY_API_COMPOSE_OVERRIDE:-}"
 
@@ -60,6 +61,7 @@ export RBAC_INVENTORY_API_CONFIG
 
 if [[ "${RBAC_OVERRIDE}" == http://* || "${RBAC_OVERRIDE}" == https://* ]]; then
   RBAC_OVERRIDE_PATH="${TEMP_DIR}/rbac-override.yml"
+  RBAC_OVERRIDE_DOWNLOADED="true"
   echo "Downloading RBAC compose override from ${RBAC_OVERRIDE}"
   curl -fsSL --retry 3 --retry-all-errors -o "${RBAC_OVERRIDE_PATH}" "${RBAC_OVERRIDE}"
 else
@@ -76,9 +78,18 @@ if ! command -v yq &>/dev/null; then
   echo "Error: yq is required but not installed."
   echo "  Install with:"
   echo "    go install github.com/mikefarah/yq/v4@latest"
-  echo "    brew install yq"
+  echo "  brew install yq"
   echo "    dnf install yq"
   exit 1
+fi
+
+# The upstream RBAC override pins kafka-connect's heap to a Debezium 3.1-era
+# 128M, which OOMs during the plugin scan of the Kafka Connect 4.3.1 runtime
+# shipped with Debezium 3.7. Remove the pin from the downloaded copy so the
+# KAFKA_HEAP_OPTS hardcoded in the full-kessel compose file wins. Local
+# RBAC_OVERRIDE files are user-provided and are left untouched.
+if [[ "${RBAC_OVERRIDE_DOWNLOADED}" == "true" ]]; then
+  yq -i 'del(.services.kafka-connect.environment.KAFKA_HEAP_OPTS)' "${RBAC_OVERRIDE_PATH}"
 fi
 
 # Create kessel network if it doesn't exist

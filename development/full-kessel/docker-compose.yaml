@@ -156,7 +156,7 @@ services:
       - kessel
 
   kafka-connect:
-    image: quay.io/debezium/connect:3.1
+    image: quay.io/debezium/connect:3.7
     ports:
       - "8083:8083"
     environment:
@@ -165,6 +165,12 @@ services:
       - OFFSET_STORAGE_TOPIC=kafka_connect_offsets
       - STATUS_STORAGE_TOPIC=kafka_connect_statuses
       - BOOTSTRAP_SERVERS=kafka:9093
+      # Debezium 3.7 ships Kafka Connect 4.3.1, whose reflection-based scan of
+      # all bundled connector plugins OOMs with a small heap (<256M). The RBAC
+      # compose override sourced from the insights-rbac repo pins this to 128M
+      # for older images; start-full-kessel.sh removes that pin so the value
+      # here is authoritative.
+      - "KAFKA_HEAP_OPTS=-Xms256M -Xmx512M"
     depends_on:
       kafka:
         condition: service_healthy

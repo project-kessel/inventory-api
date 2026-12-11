@@ -16,6 +16,7 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/project-kessel/inventory-api/internal/biz/model"
 	"github.com/project-kessel/inventory-api/internal/testutil"
+	"github.com/project-kessel/inventory-api/internal/testutil/testlifecycle"
 	"github.com/stretchr/testify/assert"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
@@ -28,14 +29,15 @@ func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }
 
-// run manages test dependencies and returns the test status after PostgreSQL
-// cleanup, allowing deferred SpiceDB cleanup to finish before TestMain exits.
+// run manages test dependencies and reports cleanup failures before TestMain exits.
 func run(m *testing.M) int {
 	flag.Parse()
 
-	// Only set up SpiceDB container if not in short mode
-	// Individual tests will skip themselves in short mode
-	if !testing.Short() {
+	cleanups := []func() error{testutil.TerminateSharedPostgres}
+
+	// SQLite explicitly excludes SpiceDB, even outside short mode. The
+	// integration tests skip themselves for SQLite or short-mode execution.
+	if !testing.Short() && testutil.UsingPostgres() {
 		var err error
 		logger := log.With(log.NewStdLogger(os.Stdout),
 			"ts", log.DefaultTimestamp,
@@ -52,28 +54,21 @@ func run(m *testing.M) int {
 			fmt.Printf("Error initializing Docker container: %s", err)
 			return -1
 		}
-		defer container.Close()
+		cleanups = append(cleanups, container.Close)
 	}
 
-	code := m.Run()
-
-	// Stop the shared PostgreSQL testcontainer used by database tests on the
-	// postgres backend. scripts/testcontainers-run.sh disables Ryuk for
-	// Podman, so without this the container would outlive the test binary. On
-	// the sqlite fallback this is a no-op.
-	if err := testutil.TerminateSharedPostgres(); err != nil {
-		fmt.Fprintf(os.Stderr, "PostgreSQL test cleanup failed: %v\n", err)
-		if code == 0 {
-			code = 1
-		}
-	}
-
-	return code
+	// Stop every container used by this package even when another cleanup fails.
+	// The Podman wrapper disables Ryuk, so TestMain owns normal-exit cleanup.
+	return testlifecycle.Run(m, cleanups...)
 }
 
-// requireSpiceDBIntegration skips the test if running in short mode or if container is not available
+// requireSpiceDBIntegration skips explicitly excluded integration tests.
+// A missing container in the normal integration suite is a failure.
 func requireSpiceDBIntegration(t *testing.T) {
 	t.Helper()
+	if !testutil.UsingPostgres() {
+		t.Skip("SpiceDB tests are explicitly disabled with TEST_DB=sqlite")
+	}
 	if testing.Short() {
 		t.Skip("Skipping SpiceDB integration test in short mode")
 	}
@@ -897,13 +892,15 @@ func TestSpiceDbRepository_CheckPermission(t *testing.T) {
 			WithReporterType(model.DeserializeReporterType("rbac")).
 			WithSubjectType(model.DeserializeResourceType("principal")))
 
-	_, err = spiceDbRepo.DeleteTuples(ctx, filter, nil)
+	deleteResp, err := spiceDbRepo.DeleteTuples(ctx, filter, nil)
 	if !assert.NoError(t, err) {
 		return
 	}
 
+	// Unspecified consistency may still observe the grant; require the deletion's revision.
+	deleteConsistency := model.NewConsistencyAtLeastAsFresh(deleteResp.ConsistencyToken())
 	// zed permission check rbac/workspace:test view_widget rbac/principal:bob --explain
-	resp2, err := spiceDbRepo.Check(ctx, rel, model.NewConsistencyUnspecified())
+	resp2, err := spiceDbRepo.Check(ctx, rel, deleteConsistency)
 	if !assert.NoError(t, err) {
 		return
 	}

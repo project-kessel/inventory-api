@@ -19,7 +19,7 @@ ARG VERSION
 RUN VERSION=${VERSION} make build
 
 # Runtime stage — set GODEBUG so the binary runs in FIPS mode.
-FROM registry.access.redhat.com/hi/core-runtime:2.43-openssl-fips@sha256:2f40d8046774ce75fb7d9bdba481424edc9962bb2e894509169b6fdc5724e44f
+FROM registry.access.redhat.com/hi/core-runtime:2.43-openssl-fips@sha256:9df4ea446bca838eee1e6404ecac12c1824c0a2f1945aaf6f5b720f2188339b0
 WORKDIR /
 COPY --from=builder /workspace/bin/inventory-api /usr/local/bin/
 

@@ -1,6 +1,6 @@
 # Build stage — the Go toolchain embeds the validated FIPS module
 # in all binaries automatically.
-FROM registry.access.redhat.com/hi/go:1.26.10-fips@sha256:c45403cfaf9d5bd1f7e669e47ca1889842e0e11c18b731dc357aa09f63cbe920 AS builder
+FROM registry.access.redhat.com/hi/go:1.27.5-fips@sha256:b0856f40b8b34a5289830bddfa61c9bbbaf29e798086bda45a864ceee380e25d AS builder
 
 ARG TARGETARCH
 

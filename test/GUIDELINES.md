@@ -22,7 +22,9 @@ For further reading on the principles behind this approach, see: [The secret wor
 
 ### Database Backend Selection
 
-Tests that verify database behavior (repositories, migrations, constraints, transaction handling) run against **PostgreSQL by default**, because that is what production runs and SQLite cannot reproduce PostgreSQL-specific behavior such as JSONB constraints, advisory locks, and transaction conflicts (RHCLOUD-51816). Tests of business logic keep using the in-memory fakes; SQLite remains available as an explicit fallback for environments without a container runtime.
+Tests that verify database behavior (repositories, migrations, constraints, transaction handling) run against **PostgreSQL by default**, because that is what production runs and SQLite cannot reproduce PostgreSQL-specific behavior such as JSONB constraints, advisory locks, and transaction conflicts (RHCLOUD-51816). Existing in-memory fakes remain supported for business-logic tests; the shared fixtures below do not require migrating those tests. SQLite remains available as an explicit fallback for environments without a container runtime.
+
+`TEST_DB=sqlite` explicitly skips tests that request the shared SpiceDB fixture, even when a runtime is available. With `TEST_DB` unset or set to `postgres`, a requested container-backed fixture requires a working runtime: runtime unavailability or fixture startup errors fail the test rather than silently skipping it. Tests that do not request a fixture do not start its container.
 
 Select the backend with `TEST_DB`:
 
@@ -36,7 +38,7 @@ make test-sqlite                            # short-mode suite, database tests o
 TEST_DB=sqlite go test ./internal/data/ -count=1 -race -short
 ```
 
-Both Make targets run with `-short` and explicitly skip the E2E/Kafka test patterns `TestInventoryAPIGRPC_*`, `TestInventoryAPIHTTP_*`, and `Test_ACMKafkaConsumer`; neither runs the full test suite. The SQLite fallback also skips PostgreSQL-specific tests.
+Both Make targets run with `-short` and explicitly skip the E2E/Kafka test patterns `TestInventoryAPIGRPC_*`, `TestInventoryAPIHTTP_*`, and `Test_ACMKafkaConsumer`; neither runs the full test suite. The SQLite fallback also skips PostgreSQL-specific tests and tests requesting the shared SpiceDB fixture. `make test-sqlite` runs Go tests directly with `TEST_DB=sqlite`, without the container wrapper; `make test` uses the wrapper and requires a runtime.
 
 `scripts/testcontainers-run.sh` detects Docker contexts and rootless Podman sockets and sets `DOCKER_HOST` accordingly; it disables Ryuk for Podman, so test binaries must stop their shared containers from `TestMain` via `testutil.TerminateSharedPostgres()`. `TEST_POSTGRES_IMAGE` (default `postgres:17.8`) overrides the container image. The container runs `wal_level=logical`, matching production's Debezium outbox pipeline, so tests exercise the real WAL outbox publisher (`pg_logical_emit_message`) — `outboxeventsrepository_test.go` verifies its output through a logical replication slot. Test helpers wire the WAL publisher on PostgreSQL and the no-op publisher on SQLite.
 
@@ -45,13 +47,113 @@ The PostgreSQL backend (in `internal/testutil`, see `postgres_testdb.go`) starts
 When adding database-backed tests:
 
 - Get a migrated database through `testutil.NewTestDB(t, cfg, migrate)`, passing a **package-level** migrate function so its template is reused. Packages without schema needs (e.g. transaction-manager behavior tests) pass `nil`.
-- Stop the shared container from `TestMain` after `m.Run()` via `testutil.TerminateSharedPostgres()`. Check and report its returned error, and exit nonzero on cleanup failure even if the tests passed (see `internal/data/health/main_test.go`). Preserve a failing test exit status. This is normal-exit cleanup, not signal handling.
+- Register `testutil.TerminateSharedPostgres` with `testlifecycle.Run` in a package-local `TestMain`, and pass the runner's returned code to `os.Exit` (see [Shared fixture cleanup](#shared-fixture-cleanup)). Add cleanup alongside the package's first use of the shared fixture.
 - Call repository methods with the returned handle as before; tests do not need to know which backend is active.
 - Branch on `testutil.UsingPostgres()` only for behavior that cannot be expressed on both backends, and document why in a comment. Examples: capping lock waits with `SET LOCAL lock_timeout` where SQLite would fail fast instead of blocking (`resource_repository_test.go`), asserting the real isolation level (`transaction_manager_test.go`), or asserting PostgreSQL-specific query results that SQLite cannot run (`cmd/jobs/metrics_collect_job_test.go`).
 
 Tests that deliberately remain on SQLite verify SQLite-specific fallback behavior itself: `migrations/locks_test.go`'s `TestWithAdvisoryLock_Sqlite*` (no locking outside PostgreSQL). Portable database tests run on both backends, with PostgreSQL the default. PostgreSQL-specific tests (advisory locks, real serialization conflicts, WAL decoding, and container cleanup) explicitly skip the SQLite fallback.
 
 CI runs `make test` on every pull request (see `build-test.yml`).
+
+### Shared SpiceDB Relations Fixture
+
+`internal/testutil/relations` (package `relationstest`) makes the production
+`data.SpiceDBRelationsRepository` available against SpiceDB's in-memory
+`serve-testing` server. This is an opt-in test utility, not a requirement to
+replace existing relations fakes or migrate persistence tests.
+
+- `relationstest.New(t)` lazily starts one shared SpiceDB container per test
+  binary. Each call uses a unique bearer token to select a private datastore,
+  including its schema; tests can reuse resource and subject IDs without sharing
+  tuples. Calling `New` twice in one test also creates separate datastores.
+- The fixture initializes its embedded `internal/testutil/relations/schema.zed`
+  before returning, without seeding relationships. This exercises real SpiceDB
+  semantics, but does not assert compatibility with a deployed RBAC schema.
+  Extend the fixture schema explicitly when additional types or relations are
+  needed.
+- `t.Cleanup` closes each repository's connections. Package-level cleanup stops
+  the shared server after tests finish, as shown below.
+- `TEST_DB=sqlite` skips the calling test before probing a runtime or starting
+  SpiceDB. The default/PostgreSQL selection fails on runtime or startup errors.
+
+Use
+`relationstest.Grant(t, repo, subjectID, relation, reporterType, resourceType, resourceID)`
+to write a direct relationship from the resource to `rbac/principal` and receive
+its `model.ConsistencyToken`. Pass an unprefixed, schema-defined relation such as
+`"edit"`; the production adapter supplies the storage prefix. Computed
+permissions must be granted through their underlying schema-defined relations.
+For workspace relationships or other subject types, write schema-valid tuples
+through the repository instead.
+
+```go
+repo := relationstest.New(t)
+token := relationstest.Grant(t, repo, "alice", "edit", "hbi", "host", "host-1")
+// Pass this consistency requirement to a subsequent Check or other read.
+consistency := model.NewConsistencyAtLeastAsFresh(token)
+```
+
+Reads with unspecified (`nil`) consistency use the fixture's **fully consistent**
+default, so grant-then-check assertions can observe completed writes. This is a
+fixture setting, not a change to production defaults. Explicit consistency
+requests retain their meaning:
+
+- `model.NewConsistencyAtLeastAsFresh(token)` requests a revision **at least as
+  fresh as** that write. It is a lower bound, not a historical snapshot; later
+  writes may be visible too.
+- `model.NewConsistencyMinimizeLatency()` permits stale reads. Do not use it to
+  assert immediate visibility after a grant or deletion.
+
+Request fixtures only for paths that exercise them. Authentication-denial,
+validation, or mapping tests that do not reach persistence or relations need
+not acquire either dependency. Existing fakes and appropriate stubs/dummies
+remain allowed under the testing philosophy above.
+
+### Shared Fixture Cleanup
+
+Packages using shared fixtures must stop the matching resources in a
+package-local `TestMain`. `internal/testutil/testlifecycle.Run` runs `m.Run()`
+first, then attempts every supplied cleanup in order, even if one returns an
+error. It reports cleanup errors to stderr and makes an otherwise successful run
+fail, while preserving an existing failing test exit code. This is normal-exit
+cleanup, not signal handling.
+
+For a package that uses **both** shared fixtures:
+
+```go
+package example_test
+
+import (
+    "os"
+    "testing"
+
+    "github.com/project-kessel/inventory-api/internal/testutil"
+    relationstest "github.com/project-kessel/inventory-api/internal/testutil/relations"
+    "github.com/project-kessel/inventory-api/internal/testutil/testlifecycle"
+)
+
+func TestMain(m *testing.M) {
+    os.Exit(testlifecycle.Run(m,
+        relationstest.TerminateSharedSpiceDB,
+        testutil.TerminateSharedPostgres,
+    ))
+}
+```
+
+Register only the dependencies the package actually uses:
+
+- `testutil.NewTestDB`, `testutil.NewPostgresTestDB`, or
+  `testutil.PostgresTestDSN`: register `testutil.TerminateSharedPostgres`.
+  Keep this registration when running that package with `TEST_DB=sqlite` too.
+- `relationstest.New`: register `relationstest.TerminateSharedSpiceDB`.
+- Database-only packages omit the relations import and SpiceDB cleanup;
+  relations-only packages omit the root `testutil` import and PostgreSQL cleanup.
+  Packages using neither fixture need neither cleanup.
+
+The runner and termination functions do not start unused fixtures. Merely
+registering cleanup in `TestMain`, or running a subset of tests that never
+requests a fixture, does not start its container. This is especially important
+with Podman, where the wrapper disables Ryuk and explicit cleanup owns container
+termination.
 
 ## Test Organization & File Structure
 

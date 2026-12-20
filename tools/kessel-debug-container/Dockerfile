@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/hi/core-runtime:2.43-openssl-fips-builder@sha256:3745dd041ff0057d52a0eb82472e35fca469b8351302d1707ac6e5ed677a23eb
+FROM registry.access.redhat.com/hi/core-runtime:2.43-openssl-fips-builder@sha256:08aacd20ea4716ebc1ea44744c76079b7f247949c89e9089fd220a7f33006e05
 
 USER root
 

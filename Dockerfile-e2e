@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/hi/go:1.27.5-fips@sha256:b0856f40b8b34a5289830bddfa61c9bbbaf29e798086bda45a864ceee380e25d AS builder
+FROM registry.access.redhat.com/hi/go:1.27.5-fips@sha256:a08d8e8bf06c9f944d2cf0e21f1f2ebe966f809de5e83dbac6036d94831e1c97 AS builder
 
 WORKDIR /workspace
 
